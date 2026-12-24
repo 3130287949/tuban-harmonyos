@@ -21,7 +21,7 @@ import { LlmService } from './LlmService';
 import { PoiDiscovery } from './PoiDiscovery';
 import { buildPlan, buildReplanOptions, legKm, returnTravelMinutes, travelCostPerPerson, travelMinutes } from './ItinerarySolver';
 import { applyPlaceSelection, defaultPlaceSelection } from './PlaceUtil';
-import { resolveDateISO, weekdayCN, fmtMin } from '../utils/TimeUtil';
+import { dateDisplay, explicitDateLabel, extractExplicitDateISO, resolveDateISO, weekdayCN, fmtMin } from '../utils/TimeUtil';
 
 /** LLM 返回的结构化意图 DTO（全部字段可选，需逐项校验后合并） */
 interface LlmIntentDto {
@@ -61,7 +61,7 @@ const INTENT_SYSTEM_PROMPT: string =
   '你是「途伴」App 的意图解析器，把用户的短途出行口语需求解析成结构化约束。只输出一个 JSON 对象，不要输出任何解释或 Markdown。\n' +
   'JSON 字段：\n' +
   '- destination: string，目的地名称（如"青溪古镇"）\n' +
-  '- dateLabel: "今天"|"明天"|"周六"|"周日" 之一\n' +
+  '- dateLabel: 相对日期填 "今天"|"明天"|"后天"|"周一".."周日"|"下周一".."下周日"|"周末" 之一；用户明确说出具体月日（如"1月1日""2027-01-01""元旦"）时不要填 dateLabel，由本地日期解析为准\n' +
   '- startTime: "HH:mm"，出发时间，24 小时制\n' +
   '- endTime: "HH:mm"，最晚到家的时间\n' +
   '- budgetPerPerson: number，人均预算（元）\n' +
@@ -77,7 +77,9 @@ const INTENT_SYSTEM_PROMPT: string =
   '示例输入：周日 2 人自驾去白鹭湾艺术村，10 点出发，17 点前到家，人均 150，要能停车，朋友不吃辣\n' +
   '示例输出：{"destination":"白鹭湾艺术村","dateLabel":"周日","startTime":"10:00","endTime":"17:00","budgetPerPerson":150,"people":2,"dietary":["不辣"],"needParking":true,"preferences":["室内优先"],"transport":"drive","missing":[],"followUp":""}\n' +
   '示例输入：周六去古镇，9 点出发，18 点前回，人均 200，要能停车，阿哲不吃辣\n' +
-  '示例输出：{"destination":"青溪古镇","dateLabel":"周六","startTime":"09:00","endTime":"18:00","budgetPerPerson":200,"people":2,"dietary":["不辣"],"needParking":true,"preferences":["少走路"],"transport":"unknown","missing":["transport"],"followUp":"从杭州·城西过去约 70 分钟车程，打算自驾还是公共交通？"}';
+  '示例输出：{"destination":"青溪古镇","dateLabel":"周六","startTime":"09:00","endTime":"18:00","budgetPerPerson":200,"people":2,"dietary":["不辣"],"needParking":true,"preferences":["少走路"],"transport":"unknown","missing":["transport"],"followUp":"从杭州·城西过去约 70 分钟车程，打算自驾还是公共交通？"}\n' +
+  '示例输入：1月1日2人自驾去乌镇，9点出发，18点前回，人均250，要不辣\n' +
+  '示例输出：{"destination":"乌镇","dateLabel":"","startTime":"09:00","endTime":"18:00","budgetPerPerson":250,"people":2,"dietary":["不辣"],"needParking":false,"preferences":[],"transport":"drive","missing":[],"followUp":""}';
 
 const SUMMARY_SYSTEM_PROMPT: string =
   '你是「途伴」的行程讲解员。根据用户约束与行程数据，用两句话（合计不超过 80 字）说明：①时间节奏如何安排；' +
@@ -125,9 +127,14 @@ function mergeLlmIntent(base: IntentResult, dto: LlmIntentDto, text: string, tod
     }
   }
 
-  if (typeof dto.dateLabel === 'string' && dto.dateLabel.length > 0) {
+  // 用户明确说出的具体日期以本地解析为准，避免 LLM 把「1月1日」误读成「明天/周六」
+  const explicitISO = extractExplicitDateISO(text, todayISO);
+  if (explicitISO.length > 0) {
+    c.dateISO = explicitISO;
+    c.dateLabel = explicitDateLabel(explicitISO);
+  } else if (typeof dto.dateLabel === 'string' && dto.dateLabel.length > 0) {
     const label = dto.dateLabel.trim();
-    if (label === '今天' || label === '明天' || label === '周六' || label === '周日') {
+    if (/今天|明日|明天|后天|大后天|周末|(?:周|星期|礼拜)\s*[一二三四五六日天]/.test(label)) {
       const iso = resolveDateISO(label, todayISO);
       c.dateISO = iso;
       c.dateLabel = weekdayCN(iso);
@@ -197,7 +204,7 @@ function describeConstraints(c: TripConstraints): string {
     (c.transport === TransportMode.TRANSIT ? '公共交通' : '未定');
   const parts: string[] = [
     c.destinationName,
-    c.dateLabel,
+    dateDisplay(c.dateISO),
     fmtMin(c.startMin) + '–' + fmtMin(c.endMin),
     '人均 ¥' + c.budgetPerPerson,
     c.people + ' 人',

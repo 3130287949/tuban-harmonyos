@@ -48,33 +48,100 @@ export function dateDisplay(dateISO: string): string {
   return (d.getMonth() + 1) + '月' + d.getDate() + '日 · ' + WEEK_CN[d.getDay()];
 }
 
+function makeISO(year: number, month: number, day: number): string {
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return '';
+  }
+  const d = new Date(year, month - 1, day, 0, 0, 0);
+  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+    return '';
+  }
+  return toISO(d);
+}
+
+/** 具体月日按「最近一个未来日期（含今天）」补全年份：已过则顺延到明年 */
+function nearestFutureISO(base: Date, baseISO: string, month: number, day: number): string {
+  let iso = makeISO(base.getFullYear(), month, day);
+  if (iso.length === 0) {
+    return '';
+  }
+  if (iso < baseISO) {
+    iso = makeISO(base.getFullYear() + 1, month, day);
+  }
+  return iso;
+}
+
 /**
- * 把口语日期（今天 / 明天 / 周六 / 周日 / 空）解析成具体日期。
- * 规则：相对今天取最近一个未来日期（含今天）。
+ * 抽取用户明确说出的具体日期（如「1月1日」「1月1」「2027-01-01」「元旦」），返回 yyyy-MM-dd；未提及返回空串。
+ * 无年份时取最近一个未来日期（含今天），已过则顺延到明年。
+ */
+export function extractExplicitDateISO(text: string, baseISO: string): string {
+  const base = parseISO(baseISO);
+  let m = text.match(/(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*[日号]?/);
+  if (m !== null) {
+    return makeISO(Number(m[1]), Number(m[2]), Number(m[3]));
+  }
+  m = text.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/);
+  if (m !== null) {
+    return nearestFutureISO(base, baseISO, Number(m[1]), Number(m[2]));
+  }
+  if (/元旦|新年第一天/.test(text)) {
+    return nearestFutureISO(base, baseISO, 1, 1);
+  }
+  return '';
+}
+
+/** 明确日期用于标题/轨迹的短标签，如「1月1日」 */
+export function explicitDateLabel(dateISO: string): string {
+  const d = parseISO(dateISO);
+  return (d.getMonth() + 1) + '月' + d.getDate() + '日';
+}
+
+/**
+ * 把口语相对日期（今天 / 明天 / 后天 / 周一~周日 / 下周六 / 周末 / 空）解析成具体日期。
+ * 规则：无「下」时取最近一个未来日期（含今天）；有「下」时取下一个自然周对应星期；未提及默认最近的周六。
  */
 export function resolveDateISO(label: string, baseISO: string): string {
   const base = parseISO(baseISO);
-  if (label === '明天') {
+  const t = label.trim();
+  if (/今天|今日/.test(t)) {
+    return baseISO;
+  }
+  if (/大后天/.test(t)) {
+    base.setDate(base.getDate() + 3);
+    return toISO(base);
+  }
+  if (/后天/.test(t)) {
+    base.setDate(base.getDate() + 2);
+    return toISO(base);
+  }
+  if (/明天|明日/.test(t)) {
     base.setDate(base.getDate() + 1);
     return toISO(base);
   }
-  if (label === '今天') {
-    return baseISO;
+  if (/周末|礼拜末/.test(t) && !/(?:周|星期|礼拜)\s*[一二三四五六日天]/.test(t)) {
+    const delta = /下/.test(t) ? (7 - base.getDay()) + 6 : (6 - base.getDay() + 7) % 7;
+    const r = new Date(base.getTime());
+    r.setDate(r.getDate() + delta);
+    return toISO(r);
   }
+  const dowPairs: [RegExp, number][] = [
+    [/(?:周|星期|礼拜)\s*日/, 0], [/(?:周|星期|礼拜)\s*天/, 0],
+    [/(?:周|星期|礼拜)\s*一/, 1], [/(?:周|星期|礼拜)\s*二/, 2],
+    [/(?:周|星期|礼拜)\s*三/, 3], [/(?:周|星期|礼拜)\s*四/, 4],
+    [/(?:周|星期|礼拜)\s*五/, 5], [/(?:周|星期|礼拜)\s*六/, 6]
+  ];
   let targetDow = -1;
-  if (label.indexOf('六') >= 0) {
-    targetDow = 6;
-  } else if (label.indexOf('日') >= 0 || label.indexOf('天') >= 0) {
-    targetDow = 0;
+  for (const pair of dowPairs) {
+    if (pair[0].test(t)) {
+      targetDow = pair[1];
+      break;
+    }
   }
   if (targetDow < 0) {
-    // 默认最近的下一个周六
-    targetDow = 6;
+    targetDow = 6; // 默认最近的下一个周六
   }
-  let delta = (targetDow - base.getDay() + 7) % 7;
-  if (delta === 0 && label.indexOf('下') >= 0) {
-    delta = 7;
-  }
+  const delta = /下/.test(t) ? (7 - base.getDay()) + targetDow : (targetDow - base.getDay() + 7) % 7;
   const result = new Date(base.getTime());
   result.setDate(result.getDate() + delta);
   return toISO(result);

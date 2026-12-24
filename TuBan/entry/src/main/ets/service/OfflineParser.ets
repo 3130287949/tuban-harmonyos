@@ -1,6 +1,6 @@
 import { DestinationInfo, IntentResult, TransportMode, TripConstraints } from '../model/Models';
 import { getDestination, matchDestination } from '../data/PoiData';
-import { resolveDateISO, weekdayCN } from '../utils/TimeUtil';
+import { explicitDateLabel, extractExplicitDateISO, resolveDateISO, weekdayCN } from '../utils/TimeUtil';
 
 const CN_DIGITS: string = '零一二三四五六七八九';
 
@@ -194,19 +194,21 @@ export function extractTransport(text: string): TransportMode {
   return TransportMode.UNKNOWN;
 }
 
-/** 抽取日期标签：今天 / 明天 / 周六 / 周日 */
+/** 抽取相对日期标签（具体月日由 extractExplicitDateISO 负责） */
 export function extractDateLabel(text: string): string {
-  if (/明天|明日/.test(text)) {
-    return '明天';
-  }
-  if (/今天|今日/.test(text)) {
-    return '今天';
-  }
-  if (/周六|星期六|礼拜六|周末/.test(text)) {
-    return '周六';
-  }
-  if (/周日|周天|星期日|星期天|礼拜日|礼拜天/.test(text)) {
-    return '周日';
+  const patterns: RegExp[] = [
+    /大后天/, /后天/, /明天|明日/, /今天|今日/,
+    /下\s*(?:周|星期|礼拜)\s*(?:末|[一二三四五六日天])/,
+    /本\s*(?:周|星期|礼拜)\s*(?:末|[一二三四五六日天])/,
+    /这\s*(?:周|星期|礼拜)\s*(?:末|[一二三四五六日天])/,
+    /周末|礼拜末/,
+    /(?:周|星期|礼拜)\s*[一二三四五六日天]/
+  ];
+  for (const p of patterns) {
+    const m = text.match(p);
+    if (m !== null) {
+      return m[0];
+    }
   }
   return '';
 }
@@ -228,8 +230,8 @@ function extractDestinationName(text: string): string {
 export function offlineParse(text: string, todayISO: string): IntentResult {
   const dest: DestinationInfo | undefined = matchDestination(text);
   const destName = extractDestinationName(text);
-  const dateLabelRaw = extractDateLabel(text);
-  const dateISO = resolveDateISO(dateLabelRaw, todayISO);
+  const explicitISO = extractExplicitDateISO(text, todayISO);
+  const dateISO = explicitISO.length > 0 ? explicitISO : resolveDateISO(extractDateLabel(text), todayISO);
 
   const startMin = extractStartMin(text) >= 0 ? extractStartMin(text) : 540;
   const endRaw = extractEndMin(text);
@@ -239,7 +241,7 @@ export function offlineParse(text: string, todayISO: string): IntentResult {
     destinationId: dest !== undefined ? dest.id : '',
     destinationName: dest !== undefined ? dest.name : (destName.length > 0 ? destName : '未指定目的地'),
     dateISO: dateISO,
-    dateLabel: weekdayCN(dateISO),
+    dateLabel: explicitISO.length > 0 ? explicitDateLabel(explicitISO) : weekdayCN(dateISO),
     startMin: startMin,
     endMin: endMin,
     budgetPerPerson: extractBudget(text),
