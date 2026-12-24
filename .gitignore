@@ -1,0 +1,19 @@
+# HarmonyOS / hvigor build outputs
+TuBan/**/build/
+TuBan/.hvigor/
+TuBan/**/.preview/
+TuBan/**/oh_modules/
+TuBan/oh_modules/
+TuBan/.idea/
+TuBan/local.properties
+TuBan/**/.cxx/
+*.har
+*.hap
+*.app
+
+# 调试过程的原始工作文件（精选后截图见 docs/screenshots）
+docs/shots/
+docs/layout.json
+docs/hilog_dump.txt
+docs/prefs_*.xml
+docs/prefs_dump.txt

@@ -1,0 +1,24 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "途伴 · 短途出行智能行程 Agent"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "途伴：把一句话变成会随现实变化自动更新的行程时间轴"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "途伴"
+    },
+    {
+      "name": "perm_location_reason",
+      "value": "用于行程执行期间定位当前位置，在距下一站 500 米内触发到达提醒"
+    },
+    {
+      "name": "perm_calendar_reason",
+      "value": "用于把行程时间轴写入系统日历并设置出发提醒"
+    }
+  ]
+}

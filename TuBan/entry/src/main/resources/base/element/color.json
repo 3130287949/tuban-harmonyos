@@ -1,0 +1,80 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "brand",
+      "value": "#0E7A6B"
+    },
+    {
+      "name": "brand_dark",
+      "value": "#0A5F54"
+    },
+    {
+      "name": "brand_soft",
+      "value": "#E1F3EF"
+    },
+    {
+      "name": "accent",
+      "value": "#E07B33"
+    },
+    {
+      "name": "accent_soft",
+      "value": "#FDF0E4"
+    },
+    {
+      "name": "ink",
+      "value": "#17211F"
+    },
+    {
+      "name": "ink_2",
+      "value": "#4C5B58"
+    },
+    {
+      "name": "ink_3",
+      "value": "#8B9A97"
+    },
+    {
+      "name": "line",
+      "value": "#E3E9E7"
+    },
+    {
+      "name": "page_bg",
+      "value": "#F3F7F6"
+    },
+    {
+      "name": "card",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "danger",
+      "value": "#C0392B"
+    },
+    {
+      "name": "danger_soft",
+      "value": "#FBECEA"
+    },
+    {
+      "name": "warn",
+      "value": "#B4690E"
+    },
+    {
+      "name": "warn_soft",
+      "value": "#FDF3E3"
+    },
+    {
+      "name": "scrim",
+      "value": "#990B1F1C"
+    },
+    {
+      "name": "white",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "hero_text_dim",
+      "value": "#CCFFFFFF"
+    }
+  ]
+}
