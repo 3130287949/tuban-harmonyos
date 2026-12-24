@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """为「途伴」写入 HarmonyOS 签名配置并打包 signed HAP / APP。
 
-前置条件：先在 DevEco Studio 中登录华为开发者账号，对 com.example.tuban 勾选
-「Automatically generate signature」，生成 .cer / .p12 / .p7b 到 ~/.ohos/config。
-也可通过参数显式传入三个文件路径与密码。
+本机已完成自动签名：证书材料在仓库根目录 key/（.p12 / TuBan.cer /
+TuBanRelease.p7b），DevEco 生成的凭据缓存在 TuBan/.sign/sign-config.json5，
+两者均在 .gitignore 中。脚本默认从这两个位置读取材料与凭据，可一键复现打包；
+也可用参数显式传入三个文件路径与密码（换机或换证书时使用）。
 
 用法示例：
-  python docs/tools/package_signed.py
+  python docs/tools/package_signed.py                 # 用 key/ + .sign 缓存复现
+  python docs/tools/package_signed.py --app           # 同时打包上架用 .app
   python docs/tools/package_signed.py --cert C:/.../tuban.cer --p12 C:/.../tuban.p12 \
       --profile C:/.../tuban.p7b --store-password **** --key-alias **** --key-password **** \
       --mode release --app
@@ -24,6 +26,23 @@ PROFILE_JSON5 = os.path.join(PROJECT, 'build-profile.json5')
 SDK_HOME = r'D:/ProgramFiles/Code/Tool/DevEco Studio/sdk'
 HVIGORW = r'D:/ProgramFiles/Code/Tool/DevEco Studio/tools/hvigor/bin/hvigorw'
 OHOS_CONFIG = os.path.expanduser('~/.ohos/config')
+KEY_DIR = os.path.join(ROOT, 'key')
+SIGN_CACHE = os.path.join(PROJECT, '.sign', 'sign-config.json5')
+
+
+def cached_credentials():
+    """读取 DevEco 自动签名回填到 .sign/sign-config.json5 的凭据（本机专用）。"""
+    if not os.path.isfile(SIGN_CACHE):
+        return {}
+    try:
+        with open(SIGN_CACHE, 'r', encoding='utf-8') as f:
+            cfg = json.load(f)
+        material = cfg['signingConfigs'][0]['material']
+        return {'store': material['storePassword'], 'alias': material['keyAlias'],
+                'key': material['keyPassword']}
+    except (ValueError, KeyError, IndexError) as e:
+        print('签名缓存解析失败（将改用命令行参数）:', e)
+        return {}
 
 
 def find_materials(args):
@@ -31,23 +50,28 @@ def find_materials(args):
     p12 = args.p12
     profile = args.profile
     if not (cert and p12 and profile):
-        # 自动签名生成的文件名含包名/项目名，优先匹配 tuban；避免误用 ShikeAgent 旧证书
-        cands = glob.glob(os.path.join(OHOS_CONFIG, '*[Tt]u[Bb]an*'))
-        if not cands:
-            print('未在 ~/.ohos/config 找到 com.example.tuban 的签名材料。')
-            print('请先在 DevEco Studio 打开 TuBan → File > Project Structure > Signing Configs，')
-            print('勾选 Automatically generate signature 完成自动签名，再用 --cert/--p12/--profile 传入路径。')
-            sys.exit(2)
-        base = os.path.commonprefix([os.path.basename(p) for p in cands]).rstrip('=.') if len(cands) > 1 else os.path.splitext(cands[0])[0]
-        pool = glob.glob(os.path.join(OHOS_CONFIG, '*'))
-        def pick(ext):
-            hits = [p for p in pool if p.lower().endswith(ext) and 'tuban' in os.path.basename(p).lower()]
-            if not hits:
-                hits = [p for p in pool if p.lower().endswith(ext) and 'shike' not in os.path.basename(p).lower()]
-            return hits[0] if hits else None
-        cert = cert or pick('.cer')
-        p12 = p12 or pick('.p12')
-        profile = profile or pick('.p7b')
+        # 本机自动签名材料统一放在 key/；兼容 DevEco 默认目录 ~/.ohos/config
+        for base in [KEY_DIR, OHOS_CONFIG]:
+            if not os.path.isdir(base):
+                continue
+            # os.listdir 而非 glob，避免漏掉 DevEco 生成的隐藏文件名 .p12
+            pool = [os.path.join(base, n) for n in os.listdir(base)
+                    if os.path.isfile(os.path.join(base, n))]
+            def pick(ext):
+                hits = [p for p in pool if p.lower().endswith(ext)
+                        and 'tuban' in os.path.basename(p).lower()]
+                if not hits:
+                    hits = [p for p in pool if p.lower().endswith(ext)
+                            and 'shike' not in os.path.basename(p).lower()]
+                return hits[0] if hits else None
+            cert = cert or pick('.cer')
+            p12 = p12 or pick('.p12')
+            profile = profile or pick('.p7b')
+    if not (cert and p12 and profile):
+        print('未找到 com.tuban.test 的签名材料（.cer / .p12 / .p7b）。')
+        print('请先在 DevEco Studio 打开 TuBan → File > Project Structure > Signing Configs，')
+        print('勾选 Automatically generate signature 完成自动签名，再用 --cert/--p12/--profile 传入路径。')
+        sys.exit(2)
     for name, path in [('cert', cert), ('p12', p12), ('profile', profile)]:
         if not path or not os.path.isfile(path):
             print('缺少签名材料 %s: %s' % (name, path))
@@ -84,11 +108,14 @@ def run_hvigor(args, mode, build_mode, task):
     if os.name == 'nt':
         env['MSYS_NO_PATHCONV'] = '1'
     cmd = [HVIGORW, '--mode', mode, '-p', 'product=default', '-p', 'buildMode=' + build_mode, task, '--no-daemon']
+    if os.name == 'nt':
+        # hvigorw 是 bash 脚本，Windows 下需经 cmd 调 .bat，否则 CreateProcess 报 WinError 193
+        cmd = ['cmd', '/c', HVIGORW + '.bat'] + cmd[1:]
     print('>>>', ' '.join(cmd))
     out = subprocess.check_output(cmd, cwd=PROJECT, env=env, text=True, encoding='utf-8', errors='replace')
     print(out[-1500:])
     if 'Will skip sign' in out:
-        print('签名未生效！请核对 signingConfigs 与证书/Profile 是否匹配 com.example.tuban。')
+        print('签名未生效！请核对 signingConfigs 与证书/Profile 是否匹配 com.tuban.test。')
         sys.exit(3)
     if 'BUILD SUCCESSFUL' not in out:
         print('构建失败。')
@@ -108,11 +135,13 @@ def main():
     args = ap.parse_args()
 
     cert, p12, profile = find_materials(args)
-    pwd = args.store_password or os.environ.get('TUBAN_STORE_PASSWORD')
-    alias = args.key_alias or os.environ.get('TUBAN_KEY_ALIAS')
-    kpwd = args.key_password or os.environ.get('TUBAN_KEY_PASSWORD')
+    creds = cached_credentials()
+    pwd = args.store_password or os.environ.get('TUBAN_STORE_PASSWORD') or creds.get('store')
+    alias = args.key_alias or os.environ.get('TUBAN_KEY_ALIAS') or creds.get('alias')
+    kpwd = args.key_password or os.environ.get('TUBAN_KEY_PASSWORD') or creds.get('key')
     if not (pwd and alias and kpwd):
-        print('需要 --store-password / --key-alias / --key-password（或环境变量 TUBAN_*）。')
+        print('需要 --store-password / --key-alias / --key-password（或环境变量 TUBAN_*，'
+              '或本机 TuBan/.sign/sign-config.json5 缓存）。')
         print('DevEco 自动签名生成的密码与别名见 IDE 回填的 build-profile.json5（可先勾选自动签名后查看）。')
         sys.exit(2)
 

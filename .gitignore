@@ -22,3 +22,7 @@ docs/prefs_dump.txt
 期末大作业-从需求到发布.md
 
 .workbuddy/
+
+# 签名私钥与证书材料（用户提供，禁止入库）
+key/
+TuBan/.sign/
