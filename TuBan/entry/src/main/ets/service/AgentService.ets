@@ -6,6 +6,7 @@ import {
   IntentResult,
   LlmConfig,
   Plan,
+  PlaceSelection,
   PlanStop,
   ReplanOption,
   TripConstraints,
@@ -18,7 +19,8 @@ import { getDestination, getPoisByDestination, matchDestination, registerDynamic
 import { finalizeIntent, offlineParse } from './OfflineParser';
 import { LlmService } from './LlmService';
 import { PoiDiscovery } from './PoiDiscovery';
-import { buildPlan, buildReplanOptions, travelMinutes, travelCostPerPerson } from './ItinerarySolver';
+import { buildPlan, buildReplanOptions, legKm, returnTravelMinutes, travelCostPerPerson, travelMinutes } from './ItinerarySolver';
+import { applyPlaceSelection, defaultPlaceSelection } from './PlaceUtil';
 import { resolveDateISO, weekdayCN, fmtMin } from '../utils/TimeUtil';
 
 /** LLM 返回的结构化意图 DTO（全部字段可选，需逐项校验后合并） */
@@ -222,7 +224,8 @@ function makeTrace(step: string, label: string, detail: string, status: string, 
  */
 export class AgentService {
   /** 第一步：理解需求（LLM 优先，失败自动降级到本地规则） */
-  static async understand(text: string, todayISO: string, config: LlmConfig): Promise<AgentPlanOutcome> {
+  static async understand(text: string, todayISO: string, config: LlmConfig,
+    place: PlaceSelection = defaultPlaceSelection()): Promise<AgentPlanOutcome> {
     const trace: AgentTrace[] = [];
     const t0: number = Date.now();
     const offline = offlineParse(text, todayISO);
@@ -253,6 +256,7 @@ export class AgentService {
       trace.push(makeTrace('intent', '意图识别', '本地规则引擎（未配置 API Key）', 'local', Date.now() - t0));
     }
 
+    applyPlaceSelection(intent.constraints, place);
     const t1 = Date.now();
     trace.push(makeTrace('extract', '约束抽取', describeConstraints(intent.constraints), 'done', Date.now() - t1));
 
@@ -269,9 +273,11 @@ export class AgentService {
   }
 
   /** 第二步：基于已确认的约束进行工具调用与求解 */
-  static async planWithConstraints(intent: IntentResult, config: LlmConfig, usedLlm: boolean): Promise<AgentPlanOutcome> {
+  static async planWithConstraints(intent: IntentResult, config: LlmConfig, usedLlm: boolean,
+    place: PlaceSelection = defaultPlaceSelection()): Promise<AgentPlanOutcome> {
     const trace: AgentTrace[] = [];
     const c = intent.constraints;
+    applyPlaceSelection(c, place);
     const dest = getDestination(c.destinationId);
 
     const t0 = Date.now();
@@ -298,9 +304,10 @@ export class AgentService {
 
     const t1 = Date.now();
     const outMin = travelMinutes(c, dest);
+    const retMin = returnTravelMinutes(c, dest);
     trace.push(makeTrace('estimateRoute', 'estimateRoute · 通勤估算',
-      '往返 ' + (dest.driveKm * 2) + ' km · 单程 ' + outMin + ' 分钟 · 人均交通 ¥' +
-      travelCostPerPerson(c, dest), 'done', Date.now() - t1));
+      '去程 ' + legKm(c, dest, false) + ' km / ' + outMin + ' 分钟 · 返程 ' + legKm(c, dest, true) +
+      ' km / ' + retMin + ' 分钟 · 人均交通 ¥' + travelCostPerPerson(c, dest), 'done', Date.now() - t1));
 
     const t2 = Date.now();
     const result = buildPlan(c);
@@ -358,8 +365,9 @@ export class AgentService {
    * 一站式入口：理解 + （未收录目的地时在线分析周边景点/饭店）+ 规划。
    * 需要追问时 plan 为 null 且 needFollowUp=true。
    */
-  static async run(text: string, todayISO: string, config: LlmConfig): Promise<AgentPlanOutcome> {
-    const understood = await AgentService.understand(text, todayISO, config);
+  static async run(text: string, todayISO: string, config: LlmConfig,
+    place: PlaceSelection = defaultPlaceSelection()): Promise<AgentPlanOutcome> {
+    const understood = await AgentService.understand(text, todayISO, config, place);
     let intent: IntentResult = understood.intent;
     if (understood.needFollowUp) {
       const c = intent.constraints;
@@ -375,6 +383,7 @@ export class AgentService {
             c.destinationId = bundle.dest.id;
             c.destinationName = bundle.dest.name;
             c.originName = bundle.dest.originName;
+            applyPlaceSelection(c, place);
             intent = finalizeIntent(c, intent.source, text);
             understood.intent = intent;
             let foodCount = 0;
@@ -408,7 +417,7 @@ export class AgentService {
         return understood;
       }
     }
-    const planned = await AgentService.planWithConstraints(intent, config, understood.usedLlm);
+    const planned = await AgentService.planWithConstraints(intent, config, understood.usedLlm, place);
     planned.trace = understood.trace.concat(planned.trace);
     planned.degradeReason = understood.degradeReason;
     return planned;

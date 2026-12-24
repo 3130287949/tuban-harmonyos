@@ -50,7 +50,7 @@ export interface TripConstraints {
   dateISO: string;
   dateLabel: string;
   startMin: number;      // 出发时间，距 0 点的分钟数
-  endMin: number;        // 必须返回到家的时间
+  endMin: number;        // 必须返回到达返程地的时间
   budgetPerPerson: number;
   people: number;
   dietary: string[];     // 例如 ['不辣']
@@ -58,8 +58,29 @@ export interface TripConstraints {
   /** 同行偏好（少走路 / 亲子友好 / 室内优先 / 拍照出片 / 少排队 / 省钱优先 / 慢节奏） */
   preferences: string[];
   transport: TransportMode;
+  /** 出发地名称（默认取目的地常用出发地；可按定位或自定义覆盖） */
   originName: string;
+  /** 返程地名称（默认同出发地；可按定位或自定义覆盖） */
+  returnName: string;
+  /** 出发地坐标（按定位选择时有效；0 表示未知，按目的地默认耗时估算） */
+  originLat?: number;
+  originLng?: number;
+  /** 返程地坐标（按定位选择时有效；0 表示未知） */
+  returnLat?: number;
+  returnLng?: number;
   rawText: string;
+}
+
+/** 首页设置的出发地 / 返程地选择（auto / location / custom；origin / location / custom） */
+export interface PlaceSelection {
+  originMode: string;
+  originName: string;
+  originLat: number;
+  originLng: number;
+  returnMode: string;
+  returnName: string;
+  returnLat: number;
+  returnLng: number;
 }
 
 /** 意图识别结果 */
@@ -179,12 +200,15 @@ export class Plan {
   @Trace dateISO: string = '';
   @Trace dateLabel: string = '';
   @Trace originName: string = '';
+  @Trace returnName: string = '';
   @Trace startMin: number = 0;
   @Trace endMin: number = 0;
   @Trace returnStartMin: number = 0;
   @Trace returnEndMin: number = 0;
   @Trace outboundMin: number = 0;
   @Trace outboundKm: number = 0;
+  @Trace returnMin: number = 0;
+  @Trace returnKm: number = 0;
   @Trace stopList: PlanStop[] = [];
   @Trace totalCostPerPerson: number = 0;
   @Trace travelCostPerPerson: number = 0;
@@ -217,12 +241,15 @@ export class Plan {
     copy.dateISO = source.dateISO;
     copy.dateLabel = source.dateLabel;
     copy.originName = source.originName;
+    copy.returnName = source.returnName;
     copy.startMin = source.startMin;
     copy.endMin = source.endMin;
     copy.returnStartMin = source.returnStartMin;
     copy.returnEndMin = source.returnEndMin;
     copy.outboundMin = source.outboundMin;
     copy.outboundKm = source.outboundKm;
+    copy.returnMin = source.returnMin;
+    copy.returnKm = source.returnKm;
     copy.totalCostPerPerson = source.totalCostPerPerson;
     copy.travelCostPerPerson = source.travelCostPerPerson;
     copy.budgetPerPerson = source.budgetPerPerson;
@@ -258,12 +285,15 @@ export class Plan {
     this.dateISO = source.dateISO;
     this.dateLabel = source.dateLabel;
     this.originName = source.originName;
+    this.returnName = source.returnName;
     this.startMin = source.startMin;
     this.endMin = source.endMin;
     this.returnStartMin = source.returnStartMin;
     this.returnEndMin = source.returnEndMin;
     this.outboundMin = source.outboundMin;
     this.outboundKm = source.outboundKm;
+    this.returnMin = source.returnMin;
+    this.returnKm = source.returnKm;
     this.stopList = source.stopList.slice();
     this.totalCostPerPerson = source.totalCostPerPerson;
     this.travelCostPerPerson = source.travelCostPerPerson;

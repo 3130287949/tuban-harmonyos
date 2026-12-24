@@ -272,7 +272,7 @@ export struct PlanPage {
     if (kind === 'start') {
       return '出发时间';
     }
-    return '返程到家';
+    return '返程时间';
   }
 
   private prefSelected(pref: string): boolean {
@@ -811,11 +811,13 @@ export struct PlanPage {
       .alignItems(HorizontalAlign.Center)
 
       Column() {
-        Text('返程回家 · ' + fmtMin(p.returnEndMin) + ' 到家')
+        Text(p.returnName.length > 0 && p.returnName !== '家'
+          ? '返程至 ' + p.returnName + ' · ' + fmtMin(p.returnEndMin) + ' 抵达'
+          : '返程回家 · ' + fmtMin(p.returnEndMin) + ' 到家')
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.ink'))
-        Text('车程 ' + p.outboundMin + ' 分钟 + 驶离停车场缓冲 10 分钟，' + fmtMin(p.endMin) + ' 前抵达')
+        Text('车程 ' + p.returnMin + ' 分钟 + 驶离停车场缓冲 10 分钟，' + fmtMin(p.endMin) + ' 前抵达')
           .fontSize(11)
           .fontColor($r('app.color.ink_3'))
           .margin({ top: 3 })
@@ -1801,13 +1803,6 @@ export struct PlanPage {
                 this.budgetCard(this.plan()!)
                 this.tripCard(this.plan()!)
                 this.replanCard()
-                Text('版本 v' + this.plan()!.revision + ' · 规则引擎本地求解，价格与耗时为离线估算，出行前请以现场为准')
-                  .fontSize(11)
-                  .fontColor($r('app.color.ink_3'))
-                  .margin({ top: 18 })
-                  .width('100%')
-                  .textAlign(TextAlign.Center)
-                  .lineHeight(17)
               } else if (this.store.feasibility !== null) {
                 this.infeasibleView()
               } else {

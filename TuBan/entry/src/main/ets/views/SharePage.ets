@@ -166,7 +166,7 @@ export struct SharePage {
         .width('100%')
         .margin({ top: 12 })
 
-        Text('口令只包含目的地、约束与时间轴，不含 API Key、账号或你的实时位置。完成后若调整/重规划了方案，口令会变化，重新复制发给同行者即可。')
+        Text('口令只包含目的地、出发/返程地名称、约束与时间轴，不含 API Key、账号或你的实时坐标。完成后若调整/重规划了方案，口令会变化，重新复制发给同行者即可。')
           .fontSize(11)
           .fontColor($r('app.color.ink_3'))
           .lineHeight(17)
@@ -234,18 +234,6 @@ export struct SharePage {
       .width('100%')
       .margin({ top: 10 })
 
-      Button('用本机刚复制的口令导入（同设备演示）')
-        .fontSize(12)
-        .fontColor($r('app.color.ink_2'))
-        .backgroundColor($r('app.color.page_bg'))
-        .height(40)
-        .borderRadius(12)
-        .width('100%')
-        .margin({ top: 8 })
-        .onClick(() => {
-          void this.store.useLastShareCode();
-        })
-
       if (this.store.importMessage.length > 0) {
         Text(this.store.importMessage)
           .fontSize(12)
@@ -258,7 +246,7 @@ export struct SharePage {
           .width('100%')
       }
 
-      Text('说明：系统对读取剪贴板有安全限制；若「粘贴剪贴板并导入」提示受限，请长按上方输入框手动粘贴口令。同一设备可用「刚复制的口令」快速演示导入流程。')
+      Text('说明：系统对读取剪贴板有安全限制；若「粘贴剪贴板并导入」提示受限，请长按上方输入框手动粘贴口令。')
         .fontSize(11)
         .fontColor($r('app.color.ink_3'))
         .lineHeight(17)

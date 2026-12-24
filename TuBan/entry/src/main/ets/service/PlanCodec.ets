@@ -32,12 +32,15 @@ interface PlanDTO {
   dateISO?: string;
   dateLabel?: string;
   originName?: string;
+  returnName?: string;
   startMin?: number;
   endMin?: number;
   returnStartMin?: number;
   returnEndMin?: number;
   outboundMin?: number;
   outboundKm?: number;
+  returnMin?: number;
+  returnKm?: number;
   stopList?: StopDTO[];
   totalCostPerPerson?: number;
   travelCostPerPerson?: number;
@@ -122,12 +125,15 @@ export class PlanCodec {
       dateISO: plan.dateISO,
       dateLabel: plan.dateLabel,
       originName: plan.originName,
+      returnName: plan.returnName,
       startMin: plan.startMin,
       endMin: plan.endMin,
       returnStartMin: plan.returnStartMin,
       returnEndMin: plan.returnEndMin,
       outboundMin: plan.outboundMin,
       outboundKm: plan.outboundKm,
+      returnMin: plan.returnMin,
+      returnKm: plan.returnKm,
       stopList: stops,
       totalCostPerPerson: plan.totalCostPerPerson,
       travelCostPerPerson: plan.travelCostPerPerson,
@@ -166,12 +172,15 @@ export class PlanCodec {
       plan.dateISO = str(dto.dateISO, '');
       plan.dateLabel = str(dto.dateLabel, '');
       plan.originName = str(dto.originName, '');
+      plan.returnName = str(dto.returnName, '').length > 0 ? str(dto.returnName, '') : (plan.originName.length > 0 ? plan.originName : '家');
       plan.startMin = num(dto.startMin, 540);
       plan.endMin = num(dto.endMin, 1080);
       plan.returnStartMin = num(dto.returnStartMin, 0);
       plan.returnEndMin = num(dto.returnEndMin, 0);
       plan.outboundMin = num(dto.outboundMin, 70);
       plan.outboundKm = num(dto.outboundKm, 60);
+      plan.returnMin = num(dto.returnMin, plan.outboundMin);
+      plan.returnKm = num(dto.returnKm, plan.outboundKm);
       plan.totalCostPerPerson = num(dto.totalCostPerPerson, 0);
       plan.travelCostPerPerson = num(dto.travelCostPerPerson, 0);
       plan.budgetPerPerson = num(dto.budgetPerPerson, 200);
@@ -250,6 +259,9 @@ export class PlanCodec {
       }
       if (typeof dto.needParking !== 'boolean') {
         dto.needParking = false;
+      }
+      if (typeof dto.returnName !== 'string' || dto.returnName.length === 0) {
+        dto.returnName = dto.originName.length > 0 ? dto.originName : '家';
       }
       return dto;
     } catch (e) {

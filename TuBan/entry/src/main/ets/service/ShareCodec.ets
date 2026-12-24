@@ -51,9 +51,31 @@ export class ShareCodec {
       s.arrived = false;
     }
     const dyn = getDynamicBundle(clean.destinationId);
+    // 分享口令剥离定位坐标（仅保留出发地 / 返程地名称），避免泄露实时位置
+    const shareConstraints: TripConstraints = {
+      destinationId: constraints.destinationId,
+      destinationName: constraints.destinationName,
+      dateISO: constraints.dateISO,
+      dateLabel: constraints.dateLabel,
+      startMin: constraints.startMin,
+      endMin: constraints.endMin,
+      budgetPerPerson: constraints.budgetPerPerson,
+      people: constraints.people,
+      dietary: constraints.dietary,
+      needParking: constraints.needParking,
+      preferences: constraints.preferences,
+      transport: constraints.transport,
+      originName: constraints.originName,
+      returnName: constraints.returnName,
+      originLat: 0,
+      originLng: 0,
+      returnLat: 0,
+      returnLng: 0,
+      rawText: constraints.rawText
+    };
     const payload: SharePayload = {
       v: 1,
-      c: PlanCodec.encodeConstraints(constraints),
+      c: PlanCodec.encodeConstraints(shareConstraints),
       p: PlanCodec.encode(clean),
       b: dyn !== null ? JSON.stringify(dyn) : ''
     };

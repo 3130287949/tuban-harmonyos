@@ -249,6 +249,7 @@ export function offlineParse(text: string, todayISO: string): IntentResult {
     preferences: extractPreferences(text),
     transport: extractTransport(text),
     originName: dest !== undefined ? dest.originName : '杭州·城西',
+    returnName: dest !== undefined ? dest.originName : '家',
     rawText: text
   };
 
@@ -273,7 +274,7 @@ export function finalizeIntent(c: TripConstraints, source: string, rawText: stri
     missing.push('transport');
     const dest = getDestination(c.destinationId);
     if (dest !== undefined) {
-      lines.push('从' + dest.originName + '过去约 ' + dest.driveMin + ' 分钟车程（' + dest.driveKm +
+      lines.push('从' + c.originName + '过去约 ' + dest.driveMin + ' 分钟车程（' + dest.driveKm +
         ' km），打算自驾还是公共交通？');
     } else {
       lines.push('打算自驾还是公共交通？');

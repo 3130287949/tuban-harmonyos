@@ -7,6 +7,7 @@ import {
   GeoPoint,
   IntentResult,
   LlmConfig,
+  PlaceSelection,
   Plan,
   PlanStop,
   ReplanOption,
@@ -28,6 +29,7 @@ import {
   KEY_LLM_API_KEY,
   KEY_LLM_BASE_URL,
   KEY_LLM_MODEL,
+  KEY_PLACE_PREFS,
   SystemServices
 } from '../service/SystemServices';
 import {
@@ -39,6 +41,13 @@ import {
   travelMinutes
 } from '../service/ItinerarySolver';
 import { DynamicBundle, getAllDynamicBundles, getDestination, registerDynamicBundle } from '../data/PoiData';
+import {
+  applyPlaceSelection,
+  cleanPlaceMode,
+  cleanPlaceText,
+  defaultPlaceSelection,
+  validCoord
+} from '../service/PlaceUtil';
 import { dateDisplay, fmtDistance, fmtMin, haversineKm, pad2, toISO } from '../utils/TimeUtil';
 
 const DOMAIN = 0x0000;
@@ -60,6 +69,18 @@ export class TripStore {
   @Trace todayISO: string = '';
   @Trace llm: LlmConfig = { baseUrl: KEY_DEFAULT_BASE_URL, apiKey: '', model: KEY_DEFAULT_MODEL };
   @Trace llmLoaded: boolean = false;
+
+  // ---- 首页出发地 / 返程地设置（auto / location / custom） ----
+  @Trace originMode: string = 'auto';
+  @Trace originPlace: string = '';
+  @Trace originLat: number = 0;
+  @Trace originLng: number = 0;
+  @Trace returnMode: string = 'auto';
+  @Trace returnPlace: string = '';
+  @Trace returnLat: number = 0;
+  @Trace returnLng: number = 0;
+  @Trace placeBusy: string = ''; // '' | 'origin' | 'return'
+  @Trace placeMessage: string = '';
 
   // ---- Agent 主流程 ----
   @Trace phase: string = 'idle'; // idle | working | clarifying | done | infeasible
@@ -130,6 +151,24 @@ export class TripStore {
     const model = await SystemServices.getString(context, KEY_LLM_MODEL, KEY_DEFAULT_MODEL);
     this.llm = { baseUrl: base, apiKey: key, model: model };
     this.llmLoaded = true;
+
+    // 恢复首页设置的出发地 / 返程地（定位或自定义）
+    const placeJson = await SystemServices.getString(context, KEY_PLACE_PREFS, '');
+    if (placeJson.length > 0) {
+      try {
+        const p = JSON.parse(placeJson) as PlaceSelection;
+        this.originMode = cleanPlaceMode(p.originMode);
+        this.originPlace = cleanPlaceText(p.originName);
+        this.originLat = validCoord(p.originLat, p.originLng) ? p.originLat : 0;
+        this.originLng = validCoord(p.originLat, p.originLng) ? p.originLng : 0;
+        this.returnMode = cleanPlaceMode(p.returnMode);
+        this.returnPlace = cleanPlaceText(p.returnName);
+        this.returnLat = validCoord(p.returnLat, p.returnLng) ? p.returnLat : 0;
+        this.returnLng = validCoord(p.returnLat, p.returnLng) ? p.returnLng : 0;
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'restore place prefs failed');
+      }
+    }
 
     // 恢复在线分析得到的未收录目的地与点位（先于行程恢复，保证点位介绍 / 重规划可用）
     const dynJson = await SystemServices.getString(context, KEY_DYNAMIC_BUNDLE, '');
@@ -243,6 +282,121 @@ export class TripStore {
     this.llmTesting = false;
   }
 
+  // ==================== 出发地 / 返程地设置 ====================
+
+  private placeSnapshot(): PlaceSelection {
+    return {
+      originMode: this.originMode,
+      originName: this.originPlace,
+      originLat: this.originLat,
+      originLng: this.originLng,
+      returnMode: this.returnMode,
+      returnName: this.returnPlace,
+      returnLat: this.returnLat,
+      returnLng: this.returnLng
+    };
+  }
+
+  private async persistPlace(): Promise<void> {
+    const context = this.ctx;
+    if (context === null) {
+      return;
+    }
+    try {
+      await SystemServices.putString(context, KEY_PLACE_PREFS, JSON.stringify(this.placeSnapshot()));
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'persist place prefs failed');
+    }
+  }
+
+  /** 首页切换出发地 / 返程地模式；按定位会动态申请权限并反查地名，失败降级为自定义 */
+  async setPlaceMode(kind: string, mode: string): Promise<void> {
+    if (this.placeBusy.length > 0) {
+      return;
+    }
+    const target = cleanPlaceMode(mode);
+    if (target === 'location') {
+      await this.locatePlace(kind);
+      return;
+    }
+    if (kind === 'origin') {
+      this.originMode = target;
+      if (target === 'auto') {
+        this.originPlace = '';
+        this.originLat = 0;
+        this.originLng = 0;
+      }
+    } else {
+      this.returnMode = target;
+      if (target === 'auto') {
+        this.returnPlace = '';
+        this.returnLat = 0;
+        this.returnLng = 0;
+      }
+    }
+    this.placeMessage = '';
+    await this.persistPlace();
+  }
+
+  private async locatePlace(kind: string): Promise<void> {
+    const context = this.ctx;
+    if (context === null) {
+      return;
+    }
+    this.placeBusy = kind;
+    this.placeMessage = '正在获取当前位置…';
+    const granted = await SystemServices.requestLocationPermission(context);
+    let point: GeoPoint | null = null;
+    if (granted) {
+      point = await SystemServices.getCurrentLocation();
+    }
+    const name = point !== null ? await SystemServices.reverseGeocode(point) : '';
+    this.placeBusy = '';
+    if (!granted || point === null) {
+      // 按需求：拒绝定位或定位不可用时降级为手动选择出发地，不阻断规划
+      if (kind === 'origin') {
+        this.originMode = 'custom';
+        this.originLat = 0;
+        this.originLng = 0;
+        this.placeMessage = (granted ? '定位暂不可用' : '未授予定位权限') + '，已切换为自定义输入出发地';
+      } else {
+        this.returnMode = 'custom';
+        this.returnLat = 0;
+        this.returnLng = 0;
+        this.placeMessage = (granted ? '定位暂不可用' : '未授予定位权限') + '，已切换为自定义输入返程地';
+      }
+      this.toast(this.placeMessage);
+      await this.persistPlace();
+      return;
+    }
+    const label = name.length > 0 ? name : '当前位置';
+    if (kind === 'origin') {
+      this.originMode = 'location';
+      this.originPlace = label;
+      this.originLat = point.lat;
+      this.originLng = point.lng;
+      this.placeMessage = '已按定位设置出发地：' + label + '（按实际距离估算车程）';
+    } else {
+      this.returnMode = 'location';
+      this.returnPlace = label;
+      this.returnLat = point.lat;
+      this.returnLng = point.lng;
+      this.placeMessage = '已按定位设置返程地：' + label + '（按实际距离估算车程）';
+    }
+    this.toast(this.placeMessage);
+    await this.persistPlace();
+  }
+
+  /** 自定义地点文本变更（生成时持久化并写入约束） */
+  setPlaceText(kind: string, text: string): void {
+    const value = cleanPlaceText(text);
+    if (kind === 'origin') {
+      this.originPlace = value;
+    } else {
+      this.returnPlace = value;
+    }
+  }
+
   /** 放弃当前追问 / 结果，回到初始输入状态 */
   resetFlow(): void {
     if (this.phase === 'working') {
@@ -297,7 +451,8 @@ export class TripStore {
     this.syncMessage = '';
     this.degradeReason = '';
     try {
-      const outcome: AgentPlanOutcome = await AgentService.run(trimmed, this.todayISO, this.llm);
+      const outcome: AgentPlanOutcome = await AgentService.run(trimmed, this.todayISO, this.llm, this.placeSnapshot());
+      await this.persistPlace();
       await this.persistDynamicBundles(context);
       await this.applyOutcome(outcome);
     } catch (e) {
@@ -356,6 +511,7 @@ export class TripStore {
         c.destinationId = dest.id;
         c.destinationName = dest.name;
         c.originName = dest.originName;
+        applyPlaceSelection(c, this.placeSnapshot());
       }
     } else if (kind === 'transport') {
       c.transport = value === 'drive' ? TransportMode.DRIVE : TransportMode.TRANSIT;
@@ -368,7 +524,7 @@ export class TripStore {
     }
     this.phase = 'working';
     try {
-      const outcome = await AgentService.planWithConstraints(this.intent, this.llm, this.usedLlm);
+      const outcome = await AgentService.planWithConstraints(this.intent, this.llm, this.usedLlm, this.placeSnapshot());
       this.traceList = this.traceList.concat(outcome.trace);
       this.feasibility = null;
       await this.cleanupStalePlan();
@@ -821,6 +977,11 @@ export class TripStore {
       preferences: this.editPrefs.filter((p: string) => p !== '不辣'),
       transport: oldC.transport,
       originName: oldC.originName,
+      returnName: oldC.returnName,
+      originLat: oldC.originLat,
+      originLng: oldC.originLng,
+      returnLat: oldC.returnLat,
+      returnLng: oldC.returnLng,
       rawText: oldC.rawText
     };
     const res: PlanEditResult = editPlanWithConstraints(cur, oldC, newC);
@@ -1103,7 +1264,7 @@ export class TripStore {
     const ok = SystemServices.copyText(code);
     const context = this.ctx;
     if (context !== null) {
-      // 记录最近一次复制的口令：本机演示「导入同行者口令」时可一键复用；真实跨设备仍靠粘贴
+      // 记录最近一次复制的口令，便于找回刚复制的内容
       await SystemServices.putString(context, KEY_LAST_SHARE_CODE, code);
     }
     const plan = this.plan;
@@ -1117,26 +1278,11 @@ export class TripStore {
     this.toast(ok ? '分享口令已复制到剪贴板' : '写入剪贴板失败，请长按口令文本手动复制');
   }
 
-  /** 读取最近一次复制的口令（同设备演示 / 找回刚复制的内容） */
-  async useLastShareCode(): Promise<void> {
-    const context = this.ctx;
-    if (context === null) {
-      return;
-    }
-    const code = await SystemServices.getString(context, KEY_LAST_SHARE_CODE, '');
-    if (code.length === 0) {
-      this.importMessage = '本机还没有复制过分享口令，请先在同行者处复制口令再粘贴';
-      return;
-    }
-    this.importText = code;
-    await this.importShareText(code);
-  }
-
   /** 尝试从系统剪贴板读取并导入；系统限制读取时给出明确的手动粘贴提示 */
   async importFromClipboard(): Promise<void> {
     const text = await SystemServices.readClipboardText();
     if (text.trim().length === 0) {
-      this.importMessage = '系统未允许读取剪贴板：请长按上方输入框粘贴同行者的 TUBAN1. 口令，或点「用刚复制的口令」';
+      this.importMessage = '系统未允许读取剪贴板：请长按上方输入框粘贴同行者的 TUBAN1. 口令';
       this.toast('未能读取剪贴板，请手动粘贴口令');
       return;
     }

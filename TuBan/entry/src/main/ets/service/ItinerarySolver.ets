@@ -12,7 +12,8 @@ import {
   TripConstraints
 } from '../model/Models';
 import { getDestination, getPoi, getPoisByDestination } from '../data/PoiData';
-import { fmtMin } from '../utils/TimeUtil';
+import { fmtMin, haversineKm } from '../utils/TimeUtil';
+import { returnPhrase, validCoord } from './PlaceUtil';
 
 /** 核心区内两点平均转场时间（分钟） */
 const INTERNAL_TRANSIT = 6;
@@ -32,18 +33,48 @@ export interface BuildResult {
   feasibility: Feasibility;
 }
 
-/** 往返交通耗时（单程，分钟） */
-export function travelMinutes(c: TripConstraints, d: DestinationInfo): number {
+/** 单程公里数：出发地 / 返程地有定位坐标时按直线距离 × 1.3 估算，否则用目的地默认里程 */
+export function legKm(c: TripConstraints, d: DestinationInfo, isReturn: boolean): number {
+  const lat = isReturn ? c.returnLat : c.originLat;
+  const lng = isReturn ? c.returnLng : c.originLng;
+  if (typeof lat === 'number' && typeof lng === 'number' && validCoord(lat, lng)) {
+    return Math.max(1, Math.round(haversineKm(lat, lng, d.centerLat, d.centerLng) * 1.3));
+  }
+  return d.driveKm;
+}
+
+/** 单程耗时（分钟）：有定位坐标时按距离估算（自驾均速 42 km/h，公交 22 km/h + 候车），否则用目的地默认值 */
+export function legMinutes(c: TripConstraints, d: DestinationInfo, isReturn: boolean): number {
+  const lat = isReturn ? c.returnLat : c.originLat;
+  const lng = isReturn ? c.returnLng : c.originLng;
+  if (typeof lat === 'number' && typeof lng === 'number' && validCoord(lat, lng)) {
+    const km = haversineKm(lat, lng, d.centerLat, d.centerLng) * 1.3;
+    if (c.transport === TransportMode.TRANSIT) {
+      return Math.max(12, Math.round(km / 22 * 60 + 8));
+    }
+    return Math.max(5, Math.round(km / 42 * 60 + 3));
+  }
   return c.transport === TransportMode.TRANSIT ? d.transitMin : d.driveMin;
 }
 
-/** 往返交通人均成本（元）：自驾按 0.75 元/km 油费过路费、同车人均分摊；公共交通按票价 ×2 */
+/** 去程交通耗时（单程，分钟） */
+export function travelMinutes(c: TripConstraints, d: DestinationInfo): number {
+  return legMinutes(c, d, false);
+}
+
+/** 返程交通耗时（单程，分钟） */
+export function returnTravelMinutes(c: TripConstraints, d: DestinationInfo): number {
+  return legMinutes(c, d, true);
+}
+
+/** 往返交通人均成本（元）：自驾按 0.75 元/km 油费过路费、去返程分别计程后同车分摊；公共交通按票价 ×2 */
 export function travelCostPerPerson(c: TripConstraints, d: DestinationInfo): number {
   if (c.transport === TransportMode.TRANSIT) {
     return d.transitFare * 2;
   }
   const people = Math.max(1, c.people);
-  return Math.round((d.driveKm * 2 * 0.75) / people);
+  const totalKm = legKm(c, d, false) + legKm(c, d, true);
+  return Math.round((totalKm * 0.75) / people);
 }
 
 /** 两个点位之间的转场估算（分钟） */
@@ -93,6 +124,7 @@ export function checkFeasibility(c: TripConstraints, dest: DestinationInfo): Fea
   const conflicts: string[] = [];
   const suggestions: string[] = [];
   const outMin = travelMinutes(c, dest);
+  const retMin = returnTravelMinutes(c, dest);
   const travelCost = travelCostPerPerson(c, dest);
   const pois = getPoisByDestination(c.destinationId);
   const foods = lunchCandidates(pois, c);
@@ -100,9 +132,9 @@ export function checkFeasibility(c: TripConstraints, dest: DestinationInfo): Fea
   const windowMin = c.endMin - c.startMin;
 
   // 最短可执行时长 = 去程 + 一顿午餐 + 返程 + 驶离缓冲
-  const minRequired = outMin * 2 + RETURN_BUFFER + 50;
+  const minRequired = outMin + retMin + RETURN_BUFFER + 50;
   if (windowMin < minRequired) {
-    conflicts.push('时间窗仅 ' + windowMin + ' 分钟，不足以完成「往返 ' + (outMin * 2) + ' 分钟 + 一顿午餐」');
+    conflicts.push('时间窗仅 ' + windowMin + ' 分钟，不足以完成「往返 ' + (outMin + retMin) + ' 分钟 + 一顿午餐」');
     const suggestedEnd = c.startMin + minRequired + 30;
     suggestions.push('把返程时间放宽到 ' + fmtMin(suggestedEnd) + ' 之后（至少预留 ' + minRequired + ' 分钟）');
   }
@@ -328,7 +360,7 @@ function pickActivity(pois: Poi[], chosen: string[], c: TripConstraints, dest: D
         poi: p,
         startMin: start,
         transitMin: transit,
-        transitKm: first ? (c.transport === TransportMode.TRANSIT ? 0 : dest.driveKm) : estimateTransitKm(prevZone, p.zone)
+        transitKm: first ? (c.transport === TransportMode.TRANSIT ? 0 : legKm(c, dest, false)) : estimateTransitKm(prevZone, p.zone)
       };
     }
   }
@@ -366,8 +398,13 @@ export function buildPlan(c: TripConstraints): BuildResult {
 
   const pois = getPoisByDestination(c.destinationId);
   const outMin = travelMinutes(c, dest);
+  const retMin = returnTravelMinutes(c, dest);
+  const outKm = legKm(c, dest, false);
+  const retKm = legKm(c, dest, true);
+  const originName = c.originName.length > 0 ? c.originName : dest.originName;
+  const returnName = c.returnName.length > 0 ? c.returnName : '家';
   const travelCost = travelCostPerPerson(c, dest);
-  const latestReturnStart = c.endMin - outMin - RETURN_BUFFER;
+  const latestReturnStart = c.endMin - retMin - RETURN_BUFFER;
   const foods = lunchCandidates(pois, c);
   const lunch: Poi | undefined = foods.length > 0 ? foods[0] : undefined;
   const noSpicy = c.dietary.indexOf('不辣') >= 0;
@@ -382,7 +419,7 @@ export function buildPlan(c: TripConstraints): BuildResult {
     const morning = pickActivity(pois, chosen, c, dest, c.startMin, true, PoiZone.CORE,
       MORNING_DEADLINE, spent, outMin);
     if (morning !== null) {
-      stops.push(makeStop(morning.poi, morning.transitMin, morning.transitKm, dest.originName,
+      stops.push(makeStop(morning.poi, morning.transitMin, morning.transitKm, originName,
         morning.startMin, c));
       chosen.push(morning.poi.id);
       spent += morning.poi.costPerPerson;
@@ -404,7 +441,7 @@ export function buildPlan(c: TripConstraints): BuildResult {
     if (lunchStart >= lunch.openMin && lunchEnd <= lunch.closeMin && lunchEnd <= LUNCH_DEADLINE &&
       lunchEnd <= latestReturnStart && spent + lunch.costPerPerson <= c.budgetPerPerson) {
       stops.push(makeStop(lunch, transit, first ? 0 : estimateTransitKm(prevZone, lunch.zone),
-        first ? dest.originName : stops[stops.length - 1].name, lunchStart, c));
+        first ? originName : stops[stops.length - 1].name, lunchStart, c));
       chosen.push(lunch.id);
       spent += lunch.costPerPerson;
     } else {
@@ -426,7 +463,7 @@ export function buildPlan(c: TripConstraints): BuildResult {
       break;
     }
     stops.push(makeStop(next.poi, next.transitMin, next.transitKm,
-      first ? dest.originName : stops[stops.length - 1].name, next.startMin, c));
+      first ? originName : stops[stops.length - 1].name, next.startMin, c));
     chosen.push(next.poi.id);
     spent += next.poi.costPerPerson;
   }
@@ -465,11 +502,14 @@ export function buildPlan(c: TripConstraints): BuildResult {
   plan.destinationId = c.destinationId;
   plan.dateISO = c.dateISO;
   plan.dateLabel = c.dateLabel;
-  plan.originName = dest.originName;
+  plan.originName = originName;
+  plan.returnName = returnName;
   plan.startMin = c.startMin;
   plan.endMin = c.endMin;
   plan.outboundMin = outMin;
-  plan.outboundKm = dest.driveKm;
+  plan.outboundKm = outKm;
+  plan.returnMin = retMin;
+  plan.returnKm = retKm;
   plan.stopList = stops;
   plan.travelCostPerPerson = travelCost;
   plan.totalCostPerPerson = spent;
@@ -483,7 +523,7 @@ export function buildPlan(c: TripConstraints): BuildResult {
   plan.generatedBy = 'offline';
   plan.revision = 1;
 
-  retimeTail(plan, outMin);
+  retimeTail(plan, retMin);
   plan.summary = offlineSummary(c, plan);
   const result: Feasibility = { ok: true, conflicts: [], suggestions: [] };
   return { plan: plan, feasibility: result };
@@ -505,7 +545,7 @@ export function offlineSummary(c: TripConstraints, plan: Plan): string {
   const pref = c.preferences.length > 0 ? '，已兼顾偏好（' + c.preferences.join('、') + '）' : '';
   return fmtMin(plan.startMin) + ' 从' + plan.originName + '出发，' + plan.stopList.length + ' 站串联：' +
     names + '；人均约 ¥' + plan.totalCostPerPerson + '（预算 ¥' + plan.budgetPerPerson + '），' +
-    dietary + '，' + parking + pref + '，' + fmtMin(plan.returnEndMin) + ' 前到家。';
+    dietary + '，' + parking + pref + '，' + fmtMin(plan.returnEndMin) + returnPhrase(plan.returnName, false) + '。';
 }
 
 /** 给定行程与异常，找到受影响的站点下标 */
@@ -550,7 +590,9 @@ interface RebuildResult {
 function replaceAndRetime(plan: Plan, c: TripConstraints, dest: DestinationInfo, index: number,
   candidate: Poi | null, replaceMode: boolean): RebuildResult {
   const outMin = travelMinutes(c, dest);
-  const latestReturnStart = c.endMin - outMin - RETURN_BUFFER;
+  const retMin = returnTravelMinutes(c, dest);
+  const outKm = legKm(c, dest, false);
+  const latestReturnStart = c.endMin - retMin - RETURN_BUFFER;
   const newStops: PlanStop[] = [];
   const originList = plan.stopList;
 
@@ -568,8 +610,8 @@ function replaceAndRetime(plan: Plan, c: TripConstraints, dest: DestinationInfo,
       start = candidate.openMin;
     }
     const stop = makeStop(candidate, transit,
-      first ? (c.transport === TransportMode.TRANSIT ? 0 : dest.driveKm) : estimateTransitKm(prevZone, candidate.zone),
-      first ? dest.originName : newStops[newStops.length - 1].name, start, c);
+      first ? (c.transport === TransportMode.TRANSIT ? 0 : outKm) : estimateTransitKm(prevZone, candidate.zone),
+      first ? plan.originName : newStops[newStops.length - 1].name, start, c);
     stop.replaced = true;
     newStops.push(stop);
   }
@@ -589,8 +631,8 @@ function replaceAndRetime(plan: Plan, c: TripConstraints, dest: DestinationInfo,
     }
     const stop = PlanStop.from(src);
     stop.transitMin = transit;
-    stop.transitKm = first ? (c.transport === TransportMode.TRANSIT ? 0 : dest.driveKm) : estimateTransitKm(prev.zone, src.zone);
-    stop.transitFrom = first ? dest.originName : prev.name;
+    stop.transitKm = first ? (c.transport === TransportMode.TRANSIT ? 0 : outKm) : estimateTransitKm(prev.zone, src.zone);
+    stop.transitFrom = first ? plan.originName : prev.name;
     stop.startMin = start;
     stop.endMin = end;
     stop.tip = buildTipByStop(stop, c);
@@ -607,7 +649,7 @@ function replaceAndRetime(plan: Plan, c: TripConstraints, dest: DestinationInfo,
   newPlan.reminderSet = false;
   newPlan.active = false;
   newPlan.activeIndex = 0;
-  retimeTail(newPlan, outMin);
+  retimeTail(newPlan, retMin);
   return { plan: newPlan, dropped: dropped, keptCount: newStops.length };
 }
 
@@ -632,7 +674,8 @@ export function buildReplanOptions(plan: Plan, c: TripConstraints, trigger: Disr
   }
   const pois = getPoisByDestination(c.destinationId);
   const outMin = travelMinutes(c, dest);
-  const latestReturnStart = c.endMin - outMin - RETURN_BUFFER;
+  const retMin = returnTravelMinutes(c, dest);
+  const latestReturnStart = c.endMin - retMin - RETURN_BUFFER;
   const index = locateAffected(plan, trigger);
   const affected = plan.stopList[index];
   const noSpicy = c.dietary.indexOf('不辣') >= 0;
@@ -708,7 +751,7 @@ export function buildReplanOptions(plan: Plan, c: TripConstraints, trigger: Disr
     if (skip.keptCount > 0) {
       const np = skip.plan;
       np.summary = '跳过「' + affected.name + '」，后续行程整体前移，' +
-        fmtMin(np.returnEndMin) + ' 即可到家，人均 ¥' + np.totalCostPerPerson + '。';
+        fmtMin(np.returnEndMin) + returnPhrase(np.returnName, false) + '，人均 ¥' + np.totalCostPerPerson + '。';
       np.generatedBy = 'rule';
       np.summaryBy = 'local';
       const opt = new ReplanOption();
@@ -742,12 +785,12 @@ export function buildReplanOptions(plan: Plan, c: TripConstraints, trigger: Disr
     newPlan.active = false;
     if (kept.length === 0) {
       newPlan.returnStartMin = c.startMin + outMin;
-      newPlan.returnEndMin = newPlan.returnStartMin + outMin + RETURN_BUFFER;
+      newPlan.returnEndMin = newPlan.returnStartMin + retMin + RETURN_BUFFER;
     } else {
-      retimeTail(newPlan, outMin);
+      retimeTail(newPlan, retMin);
     }
     newPlan.summary = '受影响的「' + affected.name + '」暂无合适替代，建议结束游览提前返程，' +
-      fmtMin(newPlan.returnEndMin) + ' 前到家。';
+      fmtMin(newPlan.returnEndMin) + returnPhrase(newPlan.returnName, false) + '。';
     newPlan.generatedBy = 'rule';
     newPlan.summaryBy = 'local';
     const opt = new ReplanOption();
@@ -801,10 +844,15 @@ export function editPlanWithConstraints(plan: Plan, oldC: TripConstraints, newC:
     return { plan: null, feasibility: feas, keptCount: 0, dropped: 0, replaced: 0 };
   }
   const outMin = travelMinutes(newC, dest);
+  const retMin = returnTravelMinutes(newC, dest);
+  const outKm = legKm(newC, dest, false);
+  const retKm = legKm(newC, dest, true);
   const travelCost = travelCostPerPerson(newC, dest);
-  const latestReturnStart = newC.endMin - outMin - RETURN_BUFFER;
+  const latestReturnStart = newC.endMin - retMin - RETURN_BUFFER;
   const oldOutMin = travelMinutes(oldC, dest);
-  const timeChanged = newC.startMin !== oldC.startMin || newC.endMin !== oldC.endMin || outMin !== oldOutMin;
+  const oldRetMin = returnTravelMinutes(oldC, dest);
+  const timeChanged = newC.startMin !== oldC.startMin || newC.endMin !== oldC.endMin ||
+    outMin !== oldOutMin || retMin !== oldRetMin;
   const prefsChanged = newC.preferences.join('|') !== oldC.preferences.join('|') ||
     (newC.dietary.indexOf('不辣') >= 0) !== (oldC.dietary.indexOf('不辣') >= 0);
 
@@ -834,8 +882,8 @@ export function editPlanWithConstraints(plan: Plan, oldC: TripConstraints, newC:
     if ((timeChanged || forceRetime) && !arrived) {
       const first = prev === null;
       transit = first ? outMin : estimateTransit(prev!.zone, stop.zone);
-      transitFrom = first ? plan.originName : prev!.name;
-      transitKm = first ? (newC.transport === TransportMode.TRANSIT ? 0 : dest.driveKm) :
+      transitFrom = first ? newC.originName : prev!.name;
+      transitKm = first ? (newC.transport === TransportMode.TRANSIT ? 0 : outKm) :
         estimateTransitKm(prev!.zone, stop.zone);
       const base = first ? newC.startMin : prev!.endMin;
       start = base + transit;
@@ -901,9 +949,9 @@ export function editPlanWithConstraints(plan: Plan, oldC: TripConstraints, newC:
         if (cStart < bestCand.openMin) {
           cStart = bestCand.openMin;
         }
-        const cKm = prev === null ? (newC.transport === TransportMode.TRANSIT ? 0 : dest.driveKm) :
+        const cKm = prev === null ? (newC.transport === TransportMode.TRANSIT ? 0 : outKm) :
           estimateTransitKm(prev.zone, bestCand.zone);
-        const cFrom = prev === null ? plan.originName : prev.name;
+        const cFrom = prev === null ? newC.originName : prev.name;
         const replacement = makeStop(bestCand, cTransit, cKm, cFrom, cStart, newC);
         replacement.arrived = false;
         newStops.push(replacement);
@@ -954,8 +1002,12 @@ export function editPlanWithConstraints(plan: Plan, oldC: TripConstraints, newC:
   next.dietary = newC.dietary.slice();
   next.preferences = newC.preferences.slice();
   next.transport = newC.transport;
+  next.originName = newC.originName;
+  next.returnName = newC.returnName;
   next.outboundMin = outMin;
-  next.outboundKm = dest.driveKm;
+  next.outboundKm = outKm;
+  next.returnMin = retMin;
+  next.returnKm = retKm;
   next.travelCostPerPerson = travelCost;
   next.totalCostPerPerson = total;
   next.revision = plan.revision + 1;
@@ -967,7 +1019,7 @@ export function editPlanWithConstraints(plan: Plan, oldC: TripConstraints, newC:
   next.activeIndex = plan.active ? Math.min(prefix, newStops.length) : plan.activeIndex;
 
   if (newStops.length > 0) {
-    retimeTail(next, outMin);
+    retimeTail(next, retMin);
   }
   const warnings: string[] = [];
   if (newC.dietary.indexOf('不辣') >= 0) {
@@ -1079,8 +1131,9 @@ export function recalibrateFrom(plan: Plan, c: TripConstraints, prefixCount: num
   nowMin: number): RecalibrateResult {
   const dest = getDestination(c.destinationId);
   const outMin = dest !== undefined ? travelMinutes(c, dest) : plan.outboundMin;
+  const retMin = dest !== undefined ? returnTravelMinutes(c, dest) : plan.returnMin;
   const travelCost = dest !== undefined ? travelCostPerPerson(c, dest) : plan.travelCostPerPerson;
-  const latestReturnStart = c.endMin - outMin - RETURN_BUFFER;
+  const latestReturnStart = c.endMin - retMin - RETURN_BUFFER;
   const totalStops = plan.stopList.length;
   const prefix = Math.min(totalStops, Math.max(0, prefixCount));
 
@@ -1162,11 +1215,11 @@ export function recalibrateFrom(plan: Plan, c: TripConstraints, prefixCount: num
 
   const pendingKept = newStops.length > prefix;
   if (pendingKept) {
-    retimeTail(next, outMin);
+    retimeTail(next, retMin);
   } else {
     // 所有站点已到达 / 剩余站点全部舍去：从当前时刻直接返程
     next.returnStartMin = nowMin;
-    next.returnEndMin = nowMin + outMin + RETURN_BUFFER;
+    next.returnEndMin = nowMin + retMin + RETURN_BUFFER;
   }
 
   let shiftMin = 0;
@@ -1194,9 +1247,9 @@ export function recalibrateFrom(plan: Plan, c: TripConstraints, prefixCount: num
   let note: string;
   if (!pendingKept) {
     note = prefix >= totalStops ? '全部 ' + totalStops + ' 站已到达，' + fmtMin(nowMin) + ' 起直接返程，预计 ' +
-      fmtMin(next.returnEndMin) + ' 到家' :
+      fmtMin(next.returnEndMin) + returnPhrase(next.returnName, true) :
       '剩余站点已排不进 ' + fmtMin(c.endMin) + ' 前的返程时间窗，' + fmtMin(nowMin) + ' 起直接返程，预计 ' +
-      fmtMin(next.returnEndMin) + ' 到家';
+      fmtMin(next.returnEndMin) + returnPhrase(next.returnName, true);
   } else if (shiftMin > 2) {
     note = '比原计划晚到约 ' + shiftMin + ' 分钟，已将后续站点顺延';
   } else if (shiftMin < -2) {

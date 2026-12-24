@@ -68,6 +68,18 @@ export struct HomePage {
     return list;
   }
 
+  private placeMode(kind: string): string {
+    return kind === 'origin' ? this.store.originMode : this.store.returnMode;
+  }
+
+  private placeName(kind: string): string {
+    return kind === 'origin' ? this.store.originPlace : this.store.returnPlace;
+  }
+
+  private placeSelected(kind: string, mode: string): boolean {
+    return this.placeMode(kind) === mode;
+  }
+
   private planTitle(): string {
     const p = this.store.plan;
     return p !== null ? p.title : '';
@@ -230,6 +242,120 @@ export struct HomePage {
     .backgroundColor($r('app.color.card'))
     .borderRadius(22)
     .shadow({ radius: 20, color: '#160A5F54', offsetX: 0, offsetY: 8 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  placeRow(kind: string, label: string) {
+    Column() {
+      Row() {
+        Text(label)
+          .fontSize(13)
+          .fontColor($r('app.color.ink_2'))
+          .width(48)
+        Row({ space: 6 }) {
+          Text('自动')
+            .fontSize(12)
+            .fontColor(this.placeSelected(kind, 'auto') ? $r('app.color.white') : $r('app.color.ink_2'))
+            .backgroundColor(this.placeSelected(kind, 'auto') ? $r('app.color.brand') : $r('app.color.page_bg'))
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .borderRadius(10)
+            .onClick(() => {
+              void this.store.setPlaceMode(kind, 'auto');
+            })
+          Text(this.store.placeBusy === kind ? '定位中…' : '按定位')
+            .fontSize(12)
+            .fontColor(this.placeSelected(kind, 'location') ? $r('app.color.white') : $r('app.color.ink_2'))
+            .backgroundColor(this.placeSelected(kind, 'location') ? $r('app.color.brand') : $r('app.color.page_bg'))
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .borderRadius(10)
+            .enabled(this.store.placeBusy.length === 0)
+            .onClick(() => {
+              void this.store.setPlaceMode(kind, 'location');
+            })
+          Text('自定义')
+            .fontSize(12)
+            .fontColor(this.placeSelected(kind, 'custom') ? $r('app.color.white') : $r('app.color.ink_2'))
+            .backgroundColor(this.placeSelected(kind, 'custom') ? $r('app.color.brand') : $r('app.color.page_bg'))
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .borderRadius(10)
+            .onClick(() => {
+              void this.store.setPlaceMode(kind, 'custom');
+            })
+        }
+        .layoutWeight(1)
+      }
+      .width('100%')
+
+      if (this.placeMode(kind) === 'custom') {
+        TextInput({
+          text: this.placeName(kind),
+          placeholder: kind === 'origin' ? '输入出发地，例如 杭州东站 / 城西' : '输入返程地，例如 家 / 滨江'
+        })
+          .fontSize(13)
+          .fontColor($r('app.color.ink'))
+          .placeholderColor($r('app.color.ink_3'))
+          .backgroundColor('#F4F8F7')
+          .borderRadius(10)
+          .height(40)
+          .width('100%')
+          .margin({ top: 8 })
+          .onChange((value: string) => {
+            this.store.setPlaceText(kind, value);
+          })
+        Text('自定义地点按目的地默认车程估算；按定位可按实际距离估算')
+          .fontSize(10)
+          .fontColor($r('app.color.ink_3'))
+          .margin({ top: 5 })
+      } else if (this.placeMode(kind) === 'location') {
+        Text('定位：' + this.placeName(kind) + ' · 按实际距离估算车程')
+          .fontSize(11)
+          .fontColor($r('app.color.brand'))
+          .margin({ top: 7 })
+      } else {
+        Text(kind === 'origin' ? '跟随目的地默认出发地' : '默认返回出发地（到家）')
+          .fontSize(11)
+          .fontColor($r('app.color.ink_3'))
+          .margin({ top: 7 })
+      }
+    }
+    .width('100%')
+    .margin({ top: 11 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  placeCard() {
+    Column() {
+      Row() {
+        Text('出发与返程')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ink'))
+        Blank()
+        Text('按定位或自定义')
+          .fontSize(11)
+          .fontColor($r('app.color.ink_3'))
+      }
+      .width('100%')
+
+      this.placeRow('origin', '出发地')
+      this.placeRow('return', '返程地')
+
+      if (this.store.placeMessage.length > 0) {
+        Text(this.store.placeMessage)
+          .fontSize(11)
+          .fontColor($r('app.color.brand'))
+          .margin({ top: 9 })
+          .lineHeight(16)
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor($r('app.color.card'))
+    .borderRadius(18)
+    .margin({ top: 10 })
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -398,6 +524,7 @@ export struct HomePage {
 
         Column() {
           this.inputCard()
+          this.placeCard()
 
           Row() {
             Column() {

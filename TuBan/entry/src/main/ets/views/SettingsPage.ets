@@ -49,13 +49,6 @@ export struct SettingsPage {
     void this.store.testLlm(this.currentCfg());
   }
 
-  private onClear(): void {
-    this.baseUrl = KEY_DEFAULT_BASE_URL;
-    this.apiKey = '';
-    this.model = KEY_DEFAULT_MODEL;
-    void this.store.saveLlm(this.ctx(), this.baseUrl, this.apiKey, this.model);
-  }
-
   @Builder
   fieldLabel(text: string, hint: string) {
     Row() {
@@ -111,7 +104,7 @@ export struct SettingsPage {
                 .fontSize(16)
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.ink'))
-              Text('填写任意 OpenAI 兼容接口的 Base URL / 模型名 / API Key，用于意图识别、约束抽取与行程解读。留空则全程使用离线规则引擎，所有功能仍可正常演示（除在线解读外）。')
+              Text('填写任意 OpenAI 兼容接口的 Base URL / 模型名 / API Key，用于意图识别、约束抽取与行程解读。')
                 .fontSize(12)
                 .fontColor($r('app.color.ink_3'))
                 .margin({ top: 6 })
@@ -195,21 +188,6 @@ export struct SettingsPage {
                   .lineHeight(18)
                   .width('100%')
               }
-
-              Row() {
-                Text('清空配置并回到离线模式')
-                  .fontSize(13)
-                  .fontColor($r('app.color.ink_3'))
-                  .onClick(() => {
-                    this.onClear();
-                  })
-                Blank()
-                Text('支持 DeepSeek / 通义 / Moonshot 等')
-                  .fontSize(11)
-                  .fontColor($r('app.color.ink_3'))
-              }
-              .width('100%')
-              .margin({ top: 14 })
             }
             .width('100%')
             .padding(16)
@@ -253,7 +231,7 @@ export struct SettingsPage {
                 .fontSize(16)
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.ink'))
-              Text('版本 1.0.0 · HarmonyOS NEXT 期末综合大作业\nAgent 链路：意图识别 → 约束抽取 → 工具调用 → 时间窗求解 → 解读呈现')
+              Text('版本 1.0.0\nAgent 链路：意图识别 → 约束抽取 → 工具调用 → 时间窗求解 → 解读呈现')
                 .fontSize(12)
                 .fontColor($r('app.color.ink_2'))
                 .margin({ top: 8 })

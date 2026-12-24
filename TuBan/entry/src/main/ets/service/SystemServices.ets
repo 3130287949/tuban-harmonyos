@@ -19,6 +19,7 @@ export const KEY_LAST_PLAN = 'last_plan_json';
 export const KEY_LAST_CONSTRAINTS = 'last_constraints_json';
 export const KEY_LAST_SHARE_CODE = 'last_share_code';
 export const KEY_DYNAMIC_BUNDLE = 'dynamic_poi_bundles_json';
+export const KEY_PLACE_PREFS = 'place_prefs_json';
 export const KEY_DEFAULT_BASE_URL = 'https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1';
 export const KEY_DEFAULT_MODEL = 'qwen3.7-plus';
 
@@ -105,6 +106,51 @@ export class SystemServices {
       const err = e as Error;
       hilog.warn(DOMAIN, TAG, 'getCurrentLocation failed: %{public}s', err.message);
       return null;
+    }
+  }
+
+  /**
+   * 把经纬度反查成可读地名（用于「出发地 / 返程地按定位」）。
+   * 依赖系统地理编码服务，失败或无结果时返回空串，由调用方回退为「当前位置」。
+   */
+  static async reverseGeocode(point: GeoPoint): Promise<string> {
+    try {
+      const request: geoLocationManager.ReverseGeoCodeRequest = {
+        latitude: point.lat,
+        longitude: point.lng,
+        maxItems: 1,
+        locale: 'zh'
+      };
+      const list = await Promise.race([
+        geoLocationManager.getAddressesFromLocation(request),
+        new Promise<geoLocationManager.GeoAddress[]>((resolve: (value: geoLocationManager.GeoAddress[]) => void) => {
+          setTimeout(() => {
+            resolve([]);
+          }, 3000);
+        })
+      ]);
+      if (!Array.isArray(list) || list.length === 0) {
+        return '';
+      }
+      const a = list[0];
+      const parts: string[] = [];
+      const candidates: (string | undefined)[] = [a.locality, a.administrativeArea, a.subLocality, a.roadName];
+      for (const item of candidates) {
+        if (typeof item === 'string' && item.length > 0 && parts.indexOf(item) < 0) {
+          parts.push(item);
+        }
+      }
+      if (parts.length > 0) {
+        return parts.join('·').substring(0, 24);
+      }
+      if (typeof a.placeName === 'string' && a.placeName.length > 0) {
+        return a.placeName.substring(0, 24);
+      }
+      return '';
+    } catch (e) {
+      const err = e as Error;
+      hilog.warn(DOMAIN, TAG, 'reverseGeocode failed: %{public}s', err.message);
+      return '';
     }
   }
 
