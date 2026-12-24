@@ -250,6 +250,17 @@ export struct SettingsPage {
                 .fontColor($r('app.color.ink_2'))
                 .margin({ top: 8 })
                 .lineHeight(20)
+              Text('清除「途伴」写入的系统日历日程')
+                .fontSize(13)
+                .fontColor($r('app.color.brand'))
+                .margin({ top: 12 })
+                .onClick(() => {
+                  void this.store.clearCalendar();
+                })
+              Text('用于清理历史残留或演示前复位，清理后可在行程页重新写入')
+                .fontSize(11)
+                .fontColor($r('app.color.ink_3'))
+                .margin({ top: 2 })
             }
             .width('100%')
             .padding(16)

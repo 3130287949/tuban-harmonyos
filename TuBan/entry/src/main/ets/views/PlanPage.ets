@@ -887,39 +887,50 @@ export struct PlanPage {
 
   @Builder
   actionRow(p: Plan) {
-    Row({ space: 8 }) {
-      Button(p.calendarSynced ? '已写入' : (this.store.calendarBusy ? '写入中…' : '写入日历'))
-        .fontSize(13)
-        .fontColor(p.calendarSynced ? $r('app.color.brand') : $r('app.color.white'))
-        .backgroundColor(p.calendarSynced ? $r('app.color.brand_soft') : $r('app.color.brand'))
-        .height(44)
-        .borderRadius(13)
-        .layoutWeight(1)
-        .enabled(!this.store.calendarBusy && !p.calendarSynced)
-        .opacity(p.calendarSynced ? 1 : 1)
-        .onClick(() => {
-          void this.store.writeCalendar();
-        })
-      Button(p.reminderSet ? '已提醒' : '出发提醒')
-        .fontSize(13)
-        .fontColor($r('app.color.accent'))
-        .backgroundColor($r('app.color.accent_soft'))
-        .height(44)
-        .borderRadius(13)
-        .layoutWeight(1)
-        .onClick(() => {
-          void this.store.publishDepartureReminder();
-        })
-      Button(p.syncedPeers > 0 ? '已同步' : '同步同行者')
-        .fontSize(13)
-        .fontColor($r('app.color.brand'))
-        .backgroundColor($r('app.color.brand_soft'))
-        .height(44)
-        .borderRadius(13)
-        .layoutWeight(1)
-        .onClick(() => {
-          this.store.syncPeers();
-        })
+    Column() {
+      Row({ space: 8 }) {
+        Button(p.calendarSynced ? '已写入' : (this.store.calendarBusy ? '写入中…' : '写入日历'))
+          .fontSize(13)
+          .fontColor(p.calendarSynced ? $r('app.color.brand') : $r('app.color.white'))
+          .backgroundColor(p.calendarSynced ? $r('app.color.brand_soft') : $r('app.color.brand'))
+          .height(44)
+          .borderRadius(13)
+          .layoutWeight(1)
+          .enabled(!this.store.calendarBusy && !p.calendarSynced)
+          .opacity(p.calendarSynced ? 1 : 1)
+          .onClick(() => {
+            void this.store.writeCalendar();
+          })
+        Button(p.reminderSet ? '已提醒' : '出发提醒')
+          .fontSize(13)
+          .fontColor($r('app.color.accent'))
+          .backgroundColor($r('app.color.accent_soft'))
+          .height(44)
+          .borderRadius(13)
+          .layoutWeight(1)
+          .onClick(() => {
+            void this.store.publishDepartureReminder();
+          })
+        Button(p.syncedPeers > 0 ? '已同步' : '同步同行者')
+          .fontSize(13)
+          .fontColor($r('app.color.brand'))
+          .backgroundColor($r('app.color.brand_soft'))
+          .height(44)
+          .borderRadius(13)
+          .layoutWeight(1)
+          .onClick(() => {
+            this.store.syncPeers();
+          })
+      }
+      .width('100%')
+      if (p.calendarSynced) {
+        Text('已写入系统日历：' + dateDisplay(p.dateISO) + ' 共 ' + p.stopList.length + ' 条日程（每条提前 10 分钟提醒），在系统日历该日期可查看')
+          .fontSize(11)
+          .fontColor($r('app.color.ink_3'))
+          .lineHeight(16)
+          .margin({ top: 8 })
+          .width('100%')
+      }
     }
     .width('100%')
     .margin({ top: 12 })

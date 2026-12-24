@@ -16,13 +16,20 @@ export const KEY_LLM_API_KEY = 'llm_api_key';
 export const KEY_LLM_MODEL = 'llm_model';
 export const KEY_LAST_PLAN = 'last_plan_json';
 export const KEY_LAST_CONSTRAINTS = 'last_constraints_json';
-export const KEY_DEFAULT_BASE_URL = 'https://api.deepseek.com/v1';
-export const KEY_DEFAULT_MODEL = 'deepseek-chat';
+export const KEY_DEFAULT_BASE_URL = 'https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1';
+export const KEY_DEFAULT_MODEL = 'qwen3.7-plus';
 
 /** 日历事件写入结果 */
 export interface CalendarWriteResult {
   ok: boolean;
   eventIds: number[];
+  message: string;
+}
+
+/** 清理「途伴」日历事件结果 */
+export interface CalendarClearResult {
+  ok: boolean;
+  removed: number;
   message: string;
 }
 
@@ -203,11 +210,15 @@ export class SystemServices {
     } catch (e) {
       const err = e as Error;
       hilog.error(DOMAIN, TAG, 'writePlanToCalendar failed: %{public}s', err.message);
-      return { ok: false, eventIds: ids, message: '写入日历失败：' + err.message };
+      // 写入中途失败时回滚已创建的事件，避免留下半截日程
+      if (ids.length > 0) {
+        await SystemServices.removeCalendarEvents(context, ids);
+      }
+      return { ok: false, eventIds: [], message: '写入日历失败：' + err.message };
     }
   }
 
-  /** 清理行程对应的旧日历事件（重规划后避免留下过期条目） */
+  /** 清理行程对应的旧日历事件（重规划/重新生成后避免留下过期条目） */
   static async removeCalendarEvents(context: common.UIAbilityContext, ids: number[]): Promise<void> {
     if (ids.length === 0) {
       return;
@@ -221,6 +232,29 @@ export class SystemServices {
     } catch (e) {
       const err = e as Error;
       hilog.warn(DOMAIN, TAG, 'removeCalendarEvents failed: %{public}s', err.message);
+    }
+  }
+
+  /** 清除本应用写入系统日历的全部日程（用于清理历史残留与演示前复位） */
+  static async clearAppCalendarEvents(context: common.UIAbilityContext): Promise<CalendarClearResult> {
+    try {
+      const manager = calendarManager.getCalendarManager(context);
+      const calendar = await manager.getCalendar();
+      const events = await calendar.getEvents();
+      const ids: number[] = [];
+      for (const ev of events) {
+        if (ev.id !== undefined && ev.title !== undefined && ev.title.startsWith('途伴 · ')) {
+          ids.push(ev.id);
+        }
+      }
+      if (ids.length > 0) {
+        await calendar.deleteEvents(ids);
+      }
+      return { ok: true, removed: ids.length, message: '已清除 ' + ids.length + ' 条「途伴」创建的系统日历日程' };
+    } catch (e) {
+      const err = e as Error;
+      hilog.warn(DOMAIN, TAG, 'clearAppCalendarEvents failed: %{public}s', err.message);
+      return { ok: false, removed: 0, message: '清理日历失败：' + err.message };
     }
   }
 

@@ -28,7 +28,7 @@ import {
   SystemServices
 } from '../service/SystemServices';
 import { getDestination } from '../data/PoiData';
-import { fmtMin, haversineKm, pad2, toISO } from '../utils/TimeUtil';
+import { dateDisplay, fmtMin, haversineKm, pad2, toISO } from '../utils/TimeUtil';
 
 const DOMAIN = 0x0000;
 const TAG = 'TuBanStore';
@@ -43,6 +43,8 @@ export class TripStore {
   // ---- 基础设施 ----
   navStack: NavPathStack | null = null;
   private ctx: common.UIAbilityContext | null = null;
+  /** 被新需求替换掉的旧行程：等新结果落定后再清理它写入的日历，避免追问/失败时误删 */
+  private stalePlan: Plan | null = null;
 
   @Trace todayISO: string = '';
   @Trace llm: LlmConfig = { baseUrl: KEY_DEFAULT_BASE_URL, apiKey: '', model: KEY_DEFAULT_MODEL };
@@ -216,6 +218,9 @@ export class TripStore {
     this.phase = 'working';
     this.traceList = [];
     this.feasibility = null;
+    if (this.plan !== null) {
+      this.stalePlan = this.plan;
+    }
     this.plan = null;
     this.restoredFromDisk = false;
     this.replanVisible = false;
@@ -224,7 +229,7 @@ export class TripStore {
     this.degradeReason = '';
     try {
       const outcome: AgentPlanOutcome = await AgentService.run(trimmed, this.todayISO, this.llm);
-      this.applyOutcome(outcome);
+      await this.applyOutcome(outcome);
     } catch (e) {
       const err = e as Error;
       this.phase = 'idle';
@@ -232,7 +237,17 @@ export class TripStore {
     }
   }
 
-  private applyOutcome(outcome: AgentPlanOutcome): void {
+  /** 新行程落定后，清理被替换旧行程写入的日历事件，避免新旧日程叠加冲突 */
+  private async cleanupStalePlan(): Promise<void> {
+    const old = this.stalePlan;
+    this.stalePlan = null;
+    const context = this.ctx;
+    if (old !== null && context !== null && old.calendarSynced && old.calendarEventIds.length > 0) {
+      await SystemServices.removeCalendarEvents(context, old.calendarEventIds);
+    }
+  }
+
+  private async applyOutcome(outcome: AgentPlanOutcome): Promise<void> {
     this.traceList = outcome.trace;
     this.usedLlm = outcome.usedLlm;
     this.degradeReason = outcome.degradeReason;
@@ -242,6 +257,7 @@ export class TripStore {
       this.phase = 'clarifying';
       return;
     }
+    await this.cleanupStalePlan();
     if (outcome.plan !== null) {
       this.plan = outcome.plan;
       this.feasibility = null;
@@ -285,6 +301,7 @@ export class TripStore {
       const outcome = await AgentService.planWithConstraints(this.intent, this.llm, this.usedLlm);
       this.traceList = this.traceList.concat(outcome.trace);
       this.feasibility = null;
+      await this.cleanupStalePlan();
       if (outcome.plan !== null) {
         this.plan = outcome.plan;
         this.phase = 'done';
@@ -366,7 +383,7 @@ export class TripStore {
       if (res.ok) {
         cur.calendarEventIds = res.eventIds;
         cur.calendarSynced = true;
-        this.syncMessage = '已同步：系统日历已更新，同行者端收到新时间轴';
+        this.syncMessage = '已同步：系统日历 ' + dateDisplay(cur.dateISO) + ' 已更新 ' + cur.stopList.length + ' 条，同行者端收到新时间轴';
       } else {
         cur.calendarSynced = false;
         this.syncMessage = '同行者已同步，但日历更新失败：' + res.message;
@@ -403,11 +420,35 @@ export class TripStore {
     if (res.ok) {
       plan.calendarEventIds = res.eventIds;
       plan.calendarSynced = true;
-      this.toast('已写入系统日历 ' + res.eventIds.length + ' 条日程，每条提前 10 分钟提醒');
+      this.toast('已写入系统日历 ' + dateDisplay(plan.dateISO) + ' 共 ' + res.eventIds.length + ' 条日程，每条提前 10 分钟提醒');
       this.persistPlan();
     } else {
       this.toast(res.message);
     }
+  }
+
+  /** 清除「途伴」写入系统日历的全部日程（清理历史残留，或演示前一键复位） */
+  async clearCalendar(): Promise<void> {
+    const context = this.ctx;
+    if (context === null) {
+      return;
+    }
+    const granted = await SystemServices.requestCalendarPermission(context);
+    if (!granted) {
+      this.toast('未授予日历读写权限，无法清理日程；可以在系统设置中重新开启');
+      return;
+    }
+    const res = await SystemServices.clearAppCalendarEvents(context);
+    if (!res.ok) {
+      this.toast(res.message);
+      return;
+    }
+    if (this.plan !== null && this.plan.calendarSynced) {
+      this.plan.calendarEventIds = [];
+      this.plan.calendarSynced = false;
+      this.persistPlan();
+    }
+    this.toast(res.message + (res.removed > 0 ? '，可在行程页重新写入当前行程' : ''));
   }
 
   async publishDepartureReminder(): Promise<void> {
