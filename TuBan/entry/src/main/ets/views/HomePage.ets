@@ -421,6 +421,32 @@ export struct HomePage {
         Column() {
           this.inputCard()
 
+          Row() {
+            Column() {
+              Text('已收到同行者的分享口令？')
+                .fontSize(12)
+                .fontColor($r('app.color.ink_2'))
+              Text('粘贴口令即可导入同一份行程时间轴')
+                .fontSize(11)
+                .fontColor($r('app.color.ink_3'))
+                .margin({ top: 3 })
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            Text('导入同行行程 ›')
+              .fontSize(13)
+              .fontColor($r('app.color.brand'))
+              .fontWeight(FontWeight.Medium)
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+          .backgroundColor($r('app.color.card'))
+          .borderRadius(14)
+          .margin({ top: 10 })
+          .onClick(() => {
+            this.store.openSharePage();
+          })
+
           if (this.store.phase === 'clarifying') {
             this.followUpCard()
           }

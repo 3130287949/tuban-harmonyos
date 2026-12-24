@@ -567,6 +567,7 @@ export function buildReplanOptions(plan: Plan, c: TripConstraints, trigger: Disr
       (rebuilt.dropped > 0 ? '；为保证 ' + fmtMin(c.endMin) + ' 前返程，舍去了后面 ' + rebuilt.dropped + ' 站' : '') +
       '。人均变为 ¥' + np.totalCostPerPerson + '（预算 ¥' + np.budgetPerPerson + '）。';
     np.generatedBy = 'rule';
+    np.summaryBy = 'local';
 
     const opt = new ReplanOption();
     opt.id = 'opt_' + cand.id + '_' + plan.revision;
@@ -590,6 +591,7 @@ export function buildReplanOptions(plan: Plan, c: TripConstraints, trigger: Disr
       np.summary = '跳过「' + affected.name + '」，后续行程整体前移，' +
         fmtMin(np.returnEndMin) + ' 即可到家，人均 ¥' + np.totalCostPerPerson + '。';
       np.generatedBy = 'rule';
+      np.summaryBy = 'local';
       const opt = new ReplanOption();
       opt.id = 'opt_skip_' + plan.revision;
       opt.trigger = trigger;
@@ -628,6 +630,7 @@ export function buildReplanOptions(plan: Plan, c: TripConstraints, trigger: Disr
     newPlan.summary = '受影响的「' + affected.name + '」暂无合适替代，建议结束游览提前返程，' +
       fmtMin(newPlan.returnEndMin) + ' 前到家。';
     newPlan.generatedBy = 'rule';
+    newPlan.summaryBy = 'local';
     const opt = new ReplanOption();
     opt.id = 'opt_early_' + plan.revision;
     opt.trigger = trigger;
@@ -647,4 +650,333 @@ export function buildReplanOptions(plan: Plan, c: TripConstraints, trigger: Disr
 /** 给重规划后的行程重算 Agent 解读（供 LLM 成功时覆盖使用） */
 export function rebuildSummary(c: TripConstraints, plan: Plan): string {
   return offlineSummary(c, plan);
+}
+
+
+// ==================== 在原有方案上调整 / 现场校准 ====================
+
+export interface PlanEditResult {
+  plan: Plan | null;
+  feasibility: Feasibility;
+  keptCount: number;
+  dropped: number;
+}
+
+/**
+ * 在原有方案上按新约束就地调整（保持已选站点与顺序，不重新洗牌）：
+ *  - 人数 / 预算 / 忌口 / 停车变化：保留原站点，重算人均交通与提示，超预算时从尾部舍去未到达站点；
+ *  - 出发 / 返程时间变化：保留已到达站点，其余站点按新时间窗顺延或压缩，超时站点从尾部舍去。
+ */
+export function editPlanWithConstraints(plan: Plan, oldC: TripConstraints, newC: TripConstraints): PlanEditResult {
+  const dest = getDestination(newC.destinationId);
+  if (dest === undefined) {
+    return {
+      plan: null, keptCount: 0, dropped: 0,
+      feasibility: { ok: false, conflicts: ['目的地不在离线 POI 知识库中'], suggestions: ['返回首页重新生成行程'] }
+    };
+  }
+  const feas = checkFeasibility(newC, dest);
+  if (!feas.ok) {
+    return { plan: null, feasibility: feas, keptCount: 0, dropped: 0 };
+  }
+  const outMin = travelMinutes(newC, dest);
+  const travelCost = travelCostPerPerson(newC, dest);
+  const latestReturnStart = newC.endMin - outMin - RETURN_BUFFER;
+  const oldOutMin = travelMinutes(oldC, dest);
+  const timeChanged = newC.startMin !== oldC.startMin || newC.endMin !== oldC.endMin || outMin !== oldOutMin;
+
+  let prefix = 0;
+  while (prefix < plan.stopList.length && plan.stopList[prefix].arrived) {
+    prefix++;
+  }
+
+  const newStops: PlanStop[] = [];
+  let dropped = 0;
+  let prev: PlanStop | null = null;
+  for (let i = 0; i < plan.stopList.length; i++) {
+    const src = plan.stopList[i];
+    const stop = PlanStop.from(src);
+    const poi = getPoi(src.poiId);
+    const arrived = i < prefix;
+    stop.arrived = arrived;
+
+    let transit = src.transitMin;
+    let transitKm = src.transitKm;
+    let transitFrom = src.transitFrom;
+    let start = src.startMin;
+    let end = src.endMin;
+
+    if (timeChanged && !arrived) {
+      const first = prev === null;
+      transit = first ? outMin : estimateTransit(prev!.zone, stop.zone);
+      transitFrom = first ? plan.originName : prev!.name;
+      transitKm = first ? (newC.transport === TransportMode.TRANSIT ? 0 : dest.driveKm) :
+        estimateTransitKm(prev!.zone, stop.zone);
+      const base = first ? newC.startMin : prev!.endMin;
+      start = base + transit;
+      if (poi !== undefined && start < poi.openMin) {
+        start = poi.openMin;
+      }
+      end = start + stop.durationMin;
+      const close = poi !== undefined ? poi.closeMin : 1440;
+      if (end > close || end > latestReturnStart) {
+        dropped++;
+        continue;
+      }
+    }
+    if (end > latestReturnStart && !arrived) {
+      // 时间窗收紧时（即使出发时间未变）也要移除超出返程缓冲的站点
+      dropped++;
+      continue;
+    }
+    stop.transitMin = transit;
+    stop.transitKm = transitKm;
+    stop.transitFrom = transitFrom;
+    stop.startMin = start;
+    stop.endMin = end;
+    stop.tip = buildTipByStop(stop, newC);
+    newStops.push(stop);
+    prev = stop;
+  }
+
+  // 预算收紧：从尾部舍去未到达站点，保证人均不超预算
+  let total = travelCost + sumStopCost(newStops);
+  while (total > newC.budgetPerPerson && newStops.length > prefix) {
+    const removed = newStops.pop();
+    if (removed !== undefined) {
+      total -= removed.costPerPerson;
+      dropped++;
+    }
+  }
+  if (newStops.length === 0) {
+    return {
+      plan: null, keptCount: 0, dropped: dropped,
+      feasibility: {
+        ok: false,
+        conflicts: ['按新条件（人均预算 ¥' + newC.budgetPerPerson + '、' + fmtMin(newC.startMin) + '–' +
+          fmtMin(newC.endMin) + '）保留原方案时没有可执行站点'],
+        suggestions: ['提高人均预算、放宽返程时间，或返回首页重新生成行程']
+      }
+    };
+  }
+  total = travelCost + sumStopCost(newStops);
+
+  const next = Plan.from(plan);
+  next.stopList = newStops;
+  next.startMin = newC.startMin;
+  next.endMin = newC.endMin;
+  next.budgetPerPerson = newC.budgetPerPerson;
+  next.people = newC.people;
+  next.dietary = newC.dietary.slice();
+  next.transport = newC.transport;
+  next.outboundMin = outMin;
+  next.outboundKm = dest.driveKm;
+  next.travelCostPerPerson = travelCost;
+  next.totalCostPerPerson = total;
+  next.revision = plan.revision + 1;
+  next.generatedBy = 'rule';
+  next.summaryBy = 'local';
+  next.calendarSynced = false;
+  next.calendarEventIds = [];
+  next.reminderSet = false;
+  next.activeIndex = plan.active ? Math.min(prefix, newStops.length) : plan.activeIndex;
+
+  if (newStops.length > 0) {
+    retimeTail(next, outMin);
+  }
+  const warnings: string[] = [];
+  if (newC.dietary.indexOf('不辣') >= 0) {
+    warnings.push('已避开偏辣餐馆（阿婆私房菜、老街炭火烤鱼未进入候选）');
+  }
+  if (newC.needParking) {
+    const noParkingStops = newStops.filter((s: PlanStop) => !s.parking && s.type !== PoiType.FOOD);
+    if (noParkingStops.length > 0) {
+      warnings.push(noParkingStops.map((s: PlanStop) => s.name).join('、') +
+        ' 无专属车位，可停古镇游客中心停车场（步行约 6 分钟）');
+    }
+  }
+  if (newC.budgetPerPerson - next.totalCostPerPerson < 20) {
+    warnings.push('预算余量不足 ¥20，建议预留应急开销或减少一站');
+  }
+  if (newStops.length < 3) {
+    warnings.push('当前安排仅 ' + newStops.length + ' 站，可放宽时间或预算获得更完整的体验');
+  }
+  if (dropped > 0) {
+    warnings.push('按新条件调整后，为保证 ' + fmtMin(newC.endMin) + ' 前返程且不超预算，舍去 ' + dropped + ' 站');
+  }
+  next.warnings = warnings;
+  next.summary = offlineSummary(newC, next) + (dropped > 0 ? '（按新条件舍去 ' + dropped + ' 站）' : '');
+  return { plan: next, feasibility: { ok: true, conflicts: [], suggestions: [] }, keptCount: newStops.length, dropped: dropped };
+}
+
+function sumStopCost(stops: PlanStop[]): number {
+  let sum = 0;
+  for (const s of stops) {
+    sum += s.costPerPerson;
+  }
+  return sum;
+}
+
+export interface RecalibrateResult {
+  plan: Plan | null;
+  feasibility: Feasibility;
+  keptCount: number;
+  dropped: number;
+  /** 返程到家时间变化（分钟，正数=更晚） */
+  deltaMin: number;
+  /** 下一站相对原计划的时间差（分钟，正数=晚到，负数=早到） */
+  shiftMin: number;
+  nextStopName: string;
+  activeIndex: number;
+}
+
+/**
+ * 现场校准：按当前时刻 / 定位重新推算未到达站点。
+ * prefixCount 为已到达（或定位刚刚判定到达）的前缀站数；readyMin 为已到达下一站可开始的时间
+ * （已包含从当前位置到下一站的接驳耗时）。保留已到达站点，后续按营业时间与返程时间窗重排，
+ * 放不下的站点自动舍去。
+ */
+export function recalibrateFrom(plan: Plan, c: TripConstraints, prefixCount: number, readyMin: number,
+  nowMin: number): RecalibrateResult {
+  const dest = getDestination(c.destinationId);
+  const outMin = dest !== undefined ? travelMinutes(c, dest) : plan.outboundMin;
+  const travelCost = dest !== undefined ? travelCostPerPerson(c, dest) : plan.travelCostPerPerson;
+  const latestReturnStart = c.endMin - outMin - RETURN_BUFFER;
+  const totalStops = plan.stopList.length;
+  const prefix = Math.min(totalStops, Math.max(0, prefixCount));
+
+  const newStops: PlanStop[] = [];
+  for (let i = 0; i < prefix; i++) {
+    const copy = PlanStop.from(plan.stopList[i]);
+    copy.arrived = true;
+    newStops.push(copy);
+  }
+
+  let dropped = 0;
+  let prev: PlanStop | null = newStops.length > 0 ? newStops[newStops.length - 1] : null;
+  let firstRemaining = true;
+  for (let i = prefix; i < totalStops; i++) {
+    const src = plan.stopList[i];
+    const poi = getPoi(src.poiId);
+    let transit: number;
+    let transitKm: number;
+    let transitFrom: string;
+    let arrive: number;
+    if (firstRemaining) {
+      transitFrom = prev !== null ? prev.name : plan.originName;
+      arrive = readyMin;
+      const actual = Math.max(0, Math.round(readyMin - nowMin));
+      transit = actual > 0 ? actual : (i === 0 ? plan.outboundMin : src.transitMin);
+      transitKm = i === 0 ? (c.transport === TransportMode.TRANSIT ? 0 : plan.outboundKm) : src.transitKm;
+      firstRemaining = false;
+    } else {
+      transitFrom = prev !== null ? prev.name : plan.originName;
+      transit = prev !== null ? estimateTransit(prev.zone, src.zone) : src.transitMin;
+      transitKm = prev !== null ? estimateTransitKm(prev.zone, src.zone) : src.transitKm;
+      arrive = prev !== null ? prev.endMin + transit : readyMin + transit;
+    }
+    let start = arrive;
+    if (poi !== undefined && start < poi.openMin) {
+      start = poi.openMin;
+    }
+    const end = start + src.durationMin;
+    const close = poi !== undefined ? poi.closeMin : 1440;
+    if (end > close || end > latestReturnStart) {
+      dropped++;
+      continue;
+    }
+    const stop = PlanStop.from(src);
+    stop.arrived = false;
+    stop.transitMin = transit;
+    stop.transitKm = transitKm;
+    stop.transitFrom = transitFrom;
+    stop.startMin = start;
+    stop.endMin = end;
+    stop.tip = buildTipByStop(stop, c);
+    newStops.push(stop);
+    prev = stop;
+  }
+
+  if (newStops.length === 0) {
+    return {
+      plan: null, keptCount: 0, dropped: dropped, deltaMin: 0, shiftMin: 0, nextStopName: '返程', activeIndex: 0,
+      feasibility: {
+        ok: false,
+        conflicts: ['当前时间 ' + fmtMin(nowMin) + ' 已不足以完成任何剩余站点（需 ' + fmtMin(c.endMin) + ' 前返程）'],
+        suggestions: ['直接结束游览返程，或放宽返程时间后再校准']
+      }
+    };
+  }
+
+  const next = Plan.from(plan);
+  next.stopList = newStops;
+  next.totalCostPerPerson = travelCost + sumStopCost(newStops);
+  next.travelCostPerPerson = travelCost;
+  next.revision = plan.revision + 1;
+  next.generatedBy = 'rule';
+  next.summaryBy = 'local';
+  next.calendarSynced = false;
+  next.calendarEventIds = [];
+  next.reminderSet = false;
+  next.active = true;
+  next.activeIndex = prefix < newStops.length ? prefix : newStops.length;
+
+  const pendingKept = newStops.length > prefix;
+  if (pendingKept) {
+    retimeTail(next, outMin);
+  } else {
+    // 所有站点已到达 / 剩余站点全部舍去：从当前时刻直接返程
+    next.returnStartMin = nowMin;
+    next.returnEndMin = nowMin + outMin + RETURN_BUFFER;
+  }
+
+  let shiftMin = 0;
+  if (prefix < totalStops) {
+    const origStart = plan.stopList[prefix].startMin;
+    if (pendingKept) {
+      shiftMin = newStops[prefix].startMin - origStart;
+    } else {
+      shiftMin = 0;
+    }
+  }
+  const nextStopName = prefix < totalStops ? plan.stopList[prefix].name : '返程';
+
+  const warnings: string[] = [];
+  for (const w of plan.warnings) {
+    if (!w.startsWith('现场校准') && !w.startsWith('按新条件调整后') && !w.startsWith('当前安排仅')) {
+      warnings.push(w);
+    }
+  }
+  if (dropped > 0) {
+    warnings.push('现场校准后为保证 ' + fmtMin(c.endMin) + ' 前返程，舍去后面 ' + dropped + ' 站');
+  }
+  next.warnings = warnings;
+
+  let note: string;
+  if (!pendingKept) {
+    note = prefix >= totalStops ? '全部 ' + totalStops + ' 站已到达，' + fmtMin(nowMin) + ' 起直接返程，预计 ' +
+      fmtMin(next.returnEndMin) + ' 到家' :
+      '剩余站点已排不进 ' + fmtMin(c.endMin) + ' 前的返程时间窗，' + fmtMin(nowMin) + ' 起直接返程，预计 ' +
+      fmtMin(next.returnEndMin) + ' 到家';
+  } else if (shiftMin > 2) {
+    note = '比原计划晚到约 ' + shiftMin + ' 分钟，已将后续站点顺延';
+  } else if (shiftMin < -2) {
+    note = '比原计划早到约 ' + (-shiftMin) + ' 分钟，已将后续站点前移';
+  } else {
+    note = '进度与原计划基本一致';
+  }
+  next.summary = '现场校准（' + fmtMin(nowMin) + '）：' + note +
+    (dropped > 0 ? '，并舍去 ' + dropped + ' 站' : '') + '。' +
+    (pendingKept ? offlineSummary(c, next) : '');
+
+  return {
+    plan: next,
+    feasibility: { ok: true, conflicts: [], suggestions: [] },
+    keptCount: newStops.length,
+    dropped: dropped,
+    deltaMin: next.returnEndMin - plan.returnEndMin,
+    shiftMin: shiftMin,
+    nextStopName: nextStopName,
+    activeIndex: next.activeIndex
+  };
 }

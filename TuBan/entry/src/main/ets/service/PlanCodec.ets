@@ -49,6 +49,7 @@ interface PlanDTO {
   warnings?: string[];
   suggestions?: string[];
   generatedBy?: string;
+  summaryBy?: string;
   revision?: number;
   calendarEventIds?: number[];
   calendarSynced?: boolean;
@@ -137,6 +138,7 @@ export class PlanCodec {
       warnings: plan.warnings,
       suggestions: plan.suggestions,
       generatedBy: plan.generatedBy,
+      summaryBy: plan.summaryBy,
       revision: plan.revision,
       calendarEventIds: plan.calendarEventIds,
       calendarSynced: plan.calendarSynced,
@@ -177,6 +179,7 @@ export class PlanCodec {
       plan.suggestions = strArray(dto.suggestions);
       plan.summary = str(dto.summary, '');
       plan.generatedBy = str(dto.generatedBy, 'offline');
+      plan.summaryBy = dto.summaryBy === 'llm' ? 'llm' : 'local';
       plan.revision = num(dto.revision, 1);
       plan.calendarEventIds = numArray(dto.calendarEventIds);
       plan.calendarSynced = bool(dto.calendarSynced, false);

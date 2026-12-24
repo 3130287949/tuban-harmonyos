@@ -307,19 +307,22 @@ export class AgentService {
     // 第三步：可读解读（LLM 优先，失败保留本地模板）
     const t3 = Date.now();
     plan.generatedBy = usedLlm ? 'llm' : 'offline';
+    plan.summaryBy = 'local';
     if (LlmService.isConfigured(config)) {
       try {
         const summary = await AgentService.polishSummary(c, plan, config);
         plan.summary = summary;
-        trace.push(makeTrace('narrate', '生成行程解读', '在线 LLM 生成', 'done', Date.now() - t3));
+        plan.summaryBy = 'llm';
+        trace.push(makeTrace('narrate', '生成行程解读', '在线 LLM 生成（' + config.model + '）', 'done', Date.now() - t3));
       } catch (e) {
         const err = e as Error;
+        const reason = err.message !== undefined ? err.message : '模型不可用';
+        // 解读只是锦上添花：行程与预算已由求解器产出，超时只回退本地模板，不影响方案本身
         trace.push(makeTrace('narrate', '生成行程解读',
-          '降级：本地模板（' + (err.message !== undefined ? err.message : '模型不可用') + '）', 'fallback',
-          Date.now() - t3));
+          '降级：本地模板（' + reason + '；时间轴与预算不受影响）', 'fallback', Date.now() - t3));
       }
     } else {
-      trace.push(makeTrace('narrate', '生成行程解读', '本地模板', 'local', Date.now() - t3));
+      trace.push(makeTrace('narrate', '生成行程解读', '本地模板（未配置在线模型）', 'local', Date.now() - t3));
     }
 
     return {
@@ -361,7 +364,11 @@ export class AgentService {
       { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
       { role: 'user', content: userContent }
     ];
-    const raw = await LlmService.chat(config, messages, 0.4);
+    // 仅需不超过 80 字解读：限制 max_tokens 并把读超时放宽到 30 秒，减少“模型在思考、请求先超时”
+    const raw = await LlmService.chat(config, messages, 0.3, {
+      readTimeoutMs: LlmService.SUMMARY_READ_TIMEOUT,
+      maxTokens: 120
+    });
     let text = raw.trim().replace(/\n+/g, ' ');
     if (text.length > 120) {
       text = text.substring(0, 120);

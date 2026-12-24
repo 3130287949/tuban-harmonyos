@@ -3,6 +3,7 @@ import { geoLocationManager } from '@kit.LocationKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { calendarManager } from '@kit.CalendarKit';
 import { preferences } from '@kit.ArkData';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { GeoPoint, Plan, PlanStop } from '../model/Models';
 import { toTimestamp } from '../utils/TimeUtil';
@@ -16,6 +17,7 @@ export const KEY_LLM_API_KEY = 'llm_api_key';
 export const KEY_LLM_MODEL = 'llm_model';
 export const KEY_LAST_PLAN = 'last_plan_json';
 export const KEY_LAST_CONSTRAINTS = 'last_constraints_json';
+export const KEY_LAST_SHARE_CODE = 'last_share_code';
 export const KEY_DEFAULT_BASE_URL = 'https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1';
 export const KEY_DEFAULT_MODEL = 'qwen3.7-plus';
 
@@ -255,6 +257,43 @@ export class SystemServices {
       const err = e as Error;
       hilog.warn(DOMAIN, TAG, 'clearAppCalendarEvents failed: %{public}s', err.message);
       return { ok: false, removed: 0, message: '清理日历失败：' + err.message };
+    }
+  }
+
+  // ---------------- 剪贴板（分享口令收发） ----------------
+
+  /** 把文本写入系统剪贴板（不申请读取权限，只写无需授权） */
+  static copyText(text: string): boolean {
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      const board = pasteboard.getSystemPasteboard();
+      board.setDataSync(data);
+      return true;
+    } catch (e) {
+      const err = e as Error;
+      hilog.warn(DOMAIN, TAG, 'copyText failed: %{public}s', err.message);
+      return false;
+    }
+  }
+
+  /**
+   * 尝试读取系统剪贴板文本。
+   * 系统对读取剪贴板有安全限制（READ_PASTEBOARD 为系统级权限），未授权时返回空串，
+   * 由调用方提示用户长按输入框手动粘贴。
+   */
+  static async readClipboardText(): Promise<string> {
+    try {
+      const board = pasteboard.getSystemPasteboard();
+      const data = await board.getData();
+      if (data === null || data === undefined || data.getRecordCount() === 0) {
+        return '';
+      }
+      const text = data.getPrimaryText();
+      return typeof text === 'string' ? text : '';
+    } catch (e) {
+      const err = e as Error;
+      hilog.warn(DOMAIN, TAG, 'readClipboardText blocked: %{public}s', err.message);
+      return '';
     }
   }
 

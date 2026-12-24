@@ -224,7 +224,7 @@ export struct SettingsPage {
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.ink'))
               Column() {
-                this.tipLine('网络不可用 / 模型超时（15 秒）', '自动切换到本地规则引擎，界面标注「离线规划模式」')
+                this.tipLine('网络不可用 / 模型超时（默认 20 秒，解读 30 秒）', '自动切换到本地规则引擎，界面标注「离线规划模式」')
                 this.tipLine('未配置 API Key', '直接使用离线规则引擎，不发起任何网络请求')
                 this.tipLine('拒绝定位权限', '到达提醒停用并明示，行程查看与重规划不受影响')
                 this.tipLine('拒绝日历权限', '不写入系统日程，其余功能正常，可稍后在系统设置中开启')

@@ -234,6 +234,41 @@ export struct PlanPage {
     return c !== null && c.destinationId === '';
   }
 
+  private narrateFallback(): boolean {
+    for (const t of this.store.traceList) {
+      if (t.step === 'narrate' && t.status === 'fallback') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private editValueText(kind: string): string {
+    if (kind === 'people') {
+      return this.store.editPeople + ' 人';
+    }
+    if (kind === 'budget') {
+      return '¥' + this.store.editBudget;
+    }
+    if (kind === 'start') {
+      return fmtMin(this.store.editStartMin);
+    }
+    return fmtMin(this.store.editEndMin);
+  }
+
+  private editRowLabel(kind: string): string {
+    if (kind === 'people') {
+      return '同行人数';
+    }
+    if (kind === 'budget') {
+      return '人均预算';
+    }
+    if (kind === 'start') {
+      return '出发时间';
+    }
+    return '返程到家';
+  }
+
   // ==================== 头部 ====================
 
   @Builder
@@ -342,7 +377,7 @@ export struct PlanPage {
             .fontWeight(FontWeight.Medium)
             .margin({ left: 6 })
           Blank()
-          Text(p.generatedBy === 'llm' ? 'LLM 生成' : '本地模板')
+          Text(p.summaryBy === 'llm' ? 'LLM 生成' : '本地模板')
             .fontSize(10)
             .fontColor($r('app.color.ink_3'))
         }
@@ -354,6 +389,15 @@ export struct PlanPage {
           .lineHeight(22)
           .margin({ top: 8 })
           .width('100%')
+
+        if (p.summaryBy === 'local' && this.narrateFallback()) {
+          Text('在线解读未在 30 秒内返回，已自动回退本地模板；时间轴与预算已正常求解，不受影响。')
+            .fontSize(11)
+            .fontColor($r('app.color.warn'))
+            .lineHeight(16)
+            .margin({ top: 6 })
+            .width('100%')
+        }
       }
       .width('100%')
       .padding(12)
@@ -919,7 +963,7 @@ export struct PlanPage {
           .borderRadius(13)
           .layoutWeight(1)
           .onClick(() => {
-            this.store.syncPeers();
+            this.store.openSharePage();
           })
       }
       .width('100%')
@@ -931,6 +975,31 @@ export struct PlanPage {
           .margin({ top: 8 })
           .width('100%')
       }
+
+      Row({ space: 8 }) {
+        Button('调整方案 · 加人/预算/时间')
+          .fontSize(12)
+          .fontColor($r('app.color.brand'))
+          .backgroundColor($r('app.color.brand_soft'))
+          .height(40)
+          .borderRadius(12)
+          .layoutWeight(1)
+          .onClick(() => {
+            this.store.openEditSheet();
+          })
+        Button('早到 / 晚到 · 现场校准')
+          .fontSize(12)
+          .fontColor($r('app.color.accent'))
+          .backgroundColor($r('app.color.accent_soft'))
+          .height(40)
+          .borderRadius(12)
+          .layoutWeight(1)
+          .onClick(() => {
+            this.store.openCalibrateSheet();
+          })
+      }
+      .width('100%')
+      .margin({ top: 8 })
     }
     .width('100%')
     .margin({ top: 12 })
@@ -1282,6 +1351,311 @@ export struct PlanPage {
     .height('100%')
   }
 
+  // ==================== 调整方案弹层 ====================
+
+  @Builder
+  stepperRow(kind: string, step: number) {
+    Row() {
+      Text(this.editRowLabel(kind))
+        .fontSize(14)
+        .fontColor($r('app.color.ink'))
+        .width(84)
+      Text('−')
+        .fontSize(20)
+        .fontColor($r('app.color.brand'))
+        .backgroundColor($r('app.color.brand_soft'))
+        .width(38)
+        .height(38)
+        .textAlign(TextAlign.Center)
+        .lineHeight(36)
+        .borderRadius(11)
+        .onClick(() => {
+          this.store.bumpEdit(kind, -step);
+        })
+      Text(this.editValueText(kind))
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.ink'))
+        .width(92)
+        .textAlign(TextAlign.Center)
+      Text('＋')
+        .fontSize(19)
+        .fontColor($r('app.color.brand'))
+        .backgroundColor($r('app.color.brand_soft'))
+        .width(38)
+        .height(38)
+        .textAlign(TextAlign.Center)
+        .lineHeight(36)
+        .borderRadius(11)
+        .onClick(() => {
+          this.store.bumpEdit(kind, step);
+        })
+    }
+    .width('100%')
+    .height(48)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  editSheet() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor($r('app.color.scrim'))
+        .onClick(() => {
+          this.store.closeEditSheet();
+        })
+
+      Column() {
+        Row() {
+          Text('调整方案 · 在原方案上修改')
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.ink'))
+          Blank()
+          Text('取消')
+            .fontSize(13)
+            .fontColor($r('app.color.ink_3'))
+            .onClick(() => {
+              this.store.closeEditSheet();
+            })
+        }
+        .width('100%')
+
+        Text('保留当前站点与顺序，只按新条件就地重算：加人只重算人均分摊与预算；改时间则保留已到达站点、顺延或压缩后续；超预算/超时会从尾部舍去站点。已写入的日历与同行者端会同步更新。')
+          .fontSize(12)
+          .fontColor($r('app.color.ink_2'))
+          .lineHeight(18)
+          .margin({ top: 8 })
+          .width('100%')
+
+        Column() {
+          this.stepperRow('people', 1)
+          this.stepperRow('budget', 20)
+          this.stepperRow('start', 15)
+          this.stepperRow('end', 15)
+
+          Row({ space: 8 }) {
+            Text('停车')
+              .fontSize(14)
+              .fontColor($r('app.color.ink'))
+              .width(84)
+            Text(this.store.editParking ? '需要停车位 ✓' : '不需要停车位')
+              .fontSize(13)
+              .fontColor(this.store.editParking ? $r('app.color.brand') : $r('app.color.ink_3'))
+              .backgroundColor(this.store.editParking ? $r('app.color.brand_soft') : $r('app.color.page_bg'))
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .borderRadius(11)
+              .onClick(() => {
+                this.store.toggleEditParking();
+              })
+            Text(this.store.editNoSpicy ? '忌口：不辣 ✓' : '忌口：无')
+              .fontSize(13)
+              .fontColor(this.store.editNoSpicy ? $r('app.color.accent') : $r('app.color.ink_3'))
+              .backgroundColor(this.store.editNoSpicy ? $r('app.color.accent_soft') : $r('app.color.page_bg'))
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .borderRadius(11)
+              .onClick(() => {
+                this.store.toggleEditNoSpicy();
+              })
+          }
+          .width('100%')
+          .height(48)
+          .alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+        .backgroundColor('#F8FBFA')
+        .borderRadius(14)
+        .margin({ top: 12 })
+
+        if (this.store.editMessage.length > 0) {
+          Text(this.store.editMessage)
+            .fontSize(12)
+            .fontColor($r('app.color.danger'))
+            .lineHeight(18)
+            .backgroundColor($r('app.color.danger_soft'))
+            .padding(10)
+            .borderRadius(10)
+            .margin({ top: 10 })
+            .width('100%')
+        }
+
+        Row({ space: 8 }) {
+          Button('取消')
+            .fontSize(14)
+            .fontColor($r('app.color.ink_2'))
+            .backgroundColor($r('app.color.page_bg'))
+            .height(44)
+            .borderRadius(13)
+            .layoutWeight(1)
+            .onClick(() => {
+              this.store.closeEditSheet();
+            })
+          Button('确认调整并同步')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.white'))
+            .backgroundColor($r('app.color.brand'))
+            .height(44)
+            .borderRadius(13)
+            .layoutWeight(2)
+            .onClick(() => {
+              void this.store.applyEdit();
+            })
+        }
+        .width('100%')
+        .margin({ top: 14 })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 18, bottom: 26 })
+      .backgroundColor($r('app.color.card'))
+      .borderRadius({ topLeft: 24, topRight: 24 })
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  // ==================== 现场校准弹层 ====================
+
+  @Builder
+  calibrateSheet() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor($r('app.color.scrim'))
+        .onClick(() => {
+          this.store.closeCalibrateSheet();
+        })
+
+      Column() {
+        Row() {
+          Text('现场校准 · 早到 / 晚到')
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.ink'))
+          Blank()
+          Text('取消')
+            .fontSize(13)
+            .fontColor($r('app.color.ink_3'))
+            .onClick(() => {
+              this.store.closeCalibrateSheet();
+            })
+        }
+        .width('100%')
+
+        Text('获取当前定位与时刻：已在下一站范围内会自动标记到达；否则按实际时刻重排剩余站点（已到达站点保留，营业时间与返程时间窗不满足的站点自动舍去）。校准后会同步更新已写入的系统日历、出发提醒与同行者端。')
+          .fontSize(12)
+          .fontColor($r('app.color.ink_2'))
+          .lineHeight(18)
+          .margin({ top: 8 })
+          .width('100%')
+
+        Button() {
+          Row() {
+            if (this.store.calibrateBusy) {
+              LoadingProgress()
+                .width(18)
+                .height(18)
+                .color($r('app.color.white'))
+                .margin({ right: 8 })
+            }
+            Text(this.store.calibrateBusy ? '正在获取定位并重排…' : '获取定位并校准时间轴')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.white'))
+          }
+        }
+        .width('100%')
+        .height(46)
+        .borderRadius(14)
+        .backgroundColor($r('app.color.brand'))
+        .margin({ top: 14 })
+        .enabled(!this.store.calibrateBusy)
+        .onClick(() => {
+          void this.store.calibrate(true, 0);
+        })
+
+        Text('定位不可用或演示早晚到？手动指定时刻偏移（会以「当前行程时钟 ± 偏移」重排）')
+          .fontSize(11)
+          .fontColor($r('app.color.ink_3'))
+          .lineHeight(17)
+          .margin({ top: 14 })
+          .width('100%')
+
+        Row({ space: 6 }) {
+          Text('早到 15 分')
+            .fontSize(12)
+            .fontColor($r('app.color.brand'))
+            .backgroundColor($r('app.color.brand_soft'))
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .borderRadius(11)
+            .onClick(() => {
+              void this.store.calibrate(false, -15);
+            })
+          Text('按计划')
+            .fontSize(12)
+            .fontColor($r('app.color.ink_2'))
+            .backgroundColor($r('app.color.page_bg'))
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .borderRadius(11)
+            .onClick(() => {
+              void this.store.calibrate(false, 0);
+            })
+          Text('晚到 15 分')
+            .fontSize(12)
+            .fontColor($r('app.color.accent'))
+            .backgroundColor($r('app.color.accent_soft'))
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .borderRadius(11)
+            .onClick(() => {
+              void this.store.calibrate(false, 15);
+            })
+          Text('晚到 30 分')
+            .fontSize(12)
+            .fontColor($r('app.color.warn'))
+            .backgroundColor($r('app.color.warn_soft'))
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .borderRadius(11)
+            .onClick(() => {
+              void this.store.calibrate(false, 30);
+            })
+        }
+        .width('100%')
+        .margin({ top: 8 })
+
+        if (this.store.calibrateMessage.length > 0) {
+          Text(this.store.calibrateMessage)
+            .fontSize(12)
+            .fontColor($r('app.color.danger'))
+            .lineHeight(18)
+            .backgroundColor($r('app.color.danger_soft'))
+            .padding(10)
+            .borderRadius(10)
+            .margin({ top: 10 })
+            .width('100%')
+        }
+
+        Text('提示：行程进行中才能校准。若已写入日历，校准后会在原日期重写全部日程，旧时间不会残留。')
+          .fontSize(11)
+          .fontColor($r('app.color.ink_3'))
+          .lineHeight(17)
+          .margin({ top: 14 })
+          .width('100%')
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 18, bottom: 26 })
+      .backgroundColor($r('app.color.card'))
+      .borderRadius({ topLeft: 24, topRight: 24 })
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .height('100%')
+  }
+
   // ==================== 不可行视图 ====================
 
   @Builder
@@ -1458,6 +1832,12 @@ export struct PlanPage {
 
         if (this.store.replanVisible) {
           this.replanSheet()
+        }
+        if (this.store.editVisible) {
+          this.editSheet()
+        }
+        if (this.store.calibrateVisible) {
+          this.calibrateSheet()
         }
       }
       .width('100%')

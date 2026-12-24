@@ -182,6 +182,8 @@ export class Plan {
   @Trace warnings: string[] = [];
   @Trace suggestions: string[] = [];
   @Trace generatedBy: string = 'offline';
+  /** 行程解读来源：llm = 在线模型生成，local = 本地模板兜底 */
+  @Trace summaryBy: string = 'local';
   @Trace revision: number = 1;
   @Trace calendarEventIds: number[] = [];
   @Trace calendarSynced: boolean = false;
@@ -213,6 +215,7 @@ export class Plan {
     copy.transport = source.transport;
     copy.summary = source.summary;
     copy.generatedBy = source.generatedBy;
+    copy.summaryBy = source.summaryBy;
     copy.revision = source.revision;
     copy.calendarSynced = source.calendarSynced;
     copy.reminderSet = source.reminderSet;
@@ -256,6 +259,7 @@ export class Plan {
     this.warnings = source.warnings.slice();
     this.suggestions = source.suggestions.slice();
     this.generatedBy = source.generatedBy;
+    this.summaryBy = source.summaryBy;
     this.revision = source.revision;
     this.calendarEventIds = source.calendarEventIds.slice();
     this.calendarSynced = source.calendarSynced;

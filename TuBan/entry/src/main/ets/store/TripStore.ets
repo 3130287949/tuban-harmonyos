@@ -17,18 +17,28 @@ import { AgentService, AgentPlanOutcome } from '../service/AgentService';
 import { LlmService } from '../service/LlmService';
 import { finalizeIntent } from '../service/OfflineParser';
 import { PlanCodec } from '../service/PlanCodec';
+import { ShareCodec } from '../service/ShareCodec';
 import {
   KEY_DEFAULT_BASE_URL,
   KEY_DEFAULT_MODEL,
   KEY_LAST_CONSTRAINTS,
   KEY_LAST_PLAN,
+  KEY_LAST_SHARE_CODE,
   KEY_LLM_API_KEY,
   KEY_LLM_BASE_URL,
   KEY_LLM_MODEL,
   SystemServices
 } from '../service/SystemServices';
+import {
+  editPlanWithConstraints,
+  estimateTransit,
+  PlanEditResult,
+  RecalibrateResult,
+  recalibrateFrom,
+  travelMinutes
+} from '../service/ItinerarySolver';
 import { getDestination } from '../data/PoiData';
-import { dateDisplay, fmtMin, haversineKm, pad2, toISO } from '../utils/TimeUtil';
+import { dateDisplay, fmtDistance, fmtMin, haversineKm, pad2, toISO } from '../utils/TimeUtil';
 
 const DOMAIN = 0x0000;
 const TAG = 'TuBanStore';
@@ -66,6 +76,29 @@ export class TripStore {
   @Trace replanVisible: boolean = false;
   @Trace replanOptions: ReplanOption[] = [];
   @Trace replanTrace: AgentTrace[] = [];
+
+  // ---- 在原有方案上调整约束 ----
+  @Trace editVisible: boolean = false;
+  @Trace editMessage: string = '';
+  @Trace editPeople: number = 2;
+  @Trace editBudget: number = 200;
+  @Trace editStartMin: number = 540;
+  @Trace editEndMin: number = 1080;
+  @Trace editParking: boolean = false;
+  @Trace editNoSpicy: boolean = false;
+
+  // ---- 现场校准（早到 / 晚到） ----
+  @Trace calibrateVisible: boolean = false;
+  @Trace calibrateBusy: boolean = false;
+  @Trace calibrateMessage: string = '';
+  /** 演示用行程时钟锚点：非行程当天时，以「开始行程」时刻为 计划出发时间 推算“现在” */
+  private tripStartedAtMs: number = 0;
+
+  // ---- 同行分享 / 导入 ----
+  @Trace shareCode: string = '';
+  @Trace importText: string = '';
+  @Trace importMessage: string = '';
+  @Trace shareBusy: boolean = false;
 
   // ---- 系统能力状态 ----
   @Trace calendarBusy: boolean = false;
@@ -225,6 +258,9 @@ export class TripStore {
     this.restoredFromDisk = false;
     this.replanVisible = false;
     this.replanOptions = [];
+    this.editVisible = false;
+    this.calibrateVisible = false;
+    this.shareCode = '';
     this.syncMessage = '';
     this.degradeReason = '';
     try {
@@ -510,6 +546,8 @@ export class TripStore {
       s.arrived = false;
     }
     this.activeTrip = true;
+    this.tripStartedAtMs = Date.now();
+    this.calibrateMessage = '';
     this.progressText = '行程进行中 · 0 / ' + plan.stopList.length + ' 站已到达';
 
     await SystemServices.requestNotification(context);
@@ -590,6 +628,8 @@ export class TripStore {
       return;
     }
     const stop = plan.stopList[idx];
+    // 演示时钟同步推进到该站结束时刻，后续「现场校准」才能体现真实的早到 / 晚到
+    this.tripStartedAtMs = Date.now() - Math.max(0, stop.endMin - plan.startMin) * 60000;
     this.onLocation({ lat: stop.lat, lng: stop.lng, accuracy: 8, fromMock: true });
   }
 
@@ -601,6 +641,8 @@ export class TripStore {
     this.trackingMessage = '';
     this.distanceToNextKm = -1;
     this.lastGeo = null;
+    this.tripStartedAtMs = 0;
+    this.calibrateMessage = '';
     this.progressText = '';
     if (plan !== null) {
       plan.active = false;
@@ -620,6 +662,508 @@ export class TripStore {
         this.plan.active = false;
       }
     }
+  }
+
+  // ==================== 在原有方案上调整（加人 / 预算 / 时间 / 停车 / 忌口） ====================
+
+  openEditSheet(): void {
+    const c = this.constraints;
+    if (this.plan === null || c === null) {
+      return;
+    }
+    this.editPeople = c.people;
+    this.editBudget = c.budgetPerPerson;
+    this.editStartMin = c.startMin;
+    this.editEndMin = c.endMin;
+    this.editParking = c.needParking;
+    this.editNoSpicy = c.dietary.indexOf('不辣') >= 0;
+    this.editMessage = '';
+    this.editVisible = true;
+  }
+
+  closeEditSheet(): void {
+    this.editVisible = false;
+    this.editMessage = '';
+  }
+
+  bumpEdit(kind: string, delta: number): void {
+    if (kind === 'people') {
+      this.editPeople = Math.min(12, Math.max(1, this.editPeople + delta));
+    } else if (kind === 'budget') {
+      this.editBudget = Math.min(5000, Math.max(20, this.editBudget + delta));
+    } else if (kind === 'start') {
+      this.editStartMin = Math.min(23 * 60, Math.max(0, this.editStartMin + delta));
+      if (this.editEndMin < this.editStartMin + 90) {
+        this.editEndMin = Math.min(24 * 60, this.editStartMin + 90);
+      }
+    } else if (kind === 'end') {
+      this.editEndMin = Math.min(24 * 60, Math.max(this.editStartMin + 90, this.editEndMin + delta));
+    }
+  }
+
+  toggleEditParking(): void {
+    this.editParking = !this.editParking;
+  }
+
+  toggleEditNoSpicy(): void {
+    this.editNoSpicy = !this.editNoSpicy;
+  }
+
+  private describeEdit(oldC: TripConstraints, newC: TripConstraints): string {
+    const parts: string[] = [];
+    if (newC.people !== oldC.people) {
+      parts.push('人数 ' + oldC.people + '→' + newC.people + ' 人');
+    }
+    if (newC.budgetPerPerson !== oldC.budgetPerPerson) {
+      parts.push('人均预算 ¥' + oldC.budgetPerPerson + '→¥' + newC.budgetPerPerson);
+    }
+    if (newC.startMin !== oldC.startMin || newC.endMin !== oldC.endMin) {
+      parts.push('时间 ' + fmtMin(oldC.startMin) + '–' + fmtMin(oldC.endMin) + '→' +
+        fmtMin(newC.startMin) + '–' + fmtMin(newC.endMin));
+    }
+    if (newC.needParking !== oldC.needParking) {
+      parts.push(newC.needParking ? '改为需停车' : '改为不需停车');
+    }
+    const oldSpicy = oldC.dietary.indexOf('不辣') >= 0;
+    const newSpicy = newC.dietary.indexOf('不辣') >= 0;
+    if (oldSpicy !== newSpicy) {
+      parts.push(newSpicy ? '新增忌口：不辣' : '取消忌口：不辣');
+    }
+    return parts.length > 0 ? parts.join(' · ') : '参数未变';
+  }
+
+  /** 在原方案上按新约束就地调整，并同步更新日历 / 提醒 / 同行者 */
+  async applyEdit(): Promise<void> {
+    const cur = this.plan;
+    const oldC = this.constraints;
+    const context = this.ctx;
+    if (cur === null || oldC === null || context === null) {
+      return;
+    }
+    if (this.editEndMin <= this.editStartMin + 60) {
+      this.editMessage = '返程时间需晚于出发时间至少 1 小时';
+      return;
+    }
+    const newC: TripConstraints = {
+      destinationId: oldC.destinationId,
+      destinationName: oldC.destinationName,
+      dateISO: oldC.dateISO,
+      dateLabel: oldC.dateLabel,
+      startMin: this.editStartMin,
+      endMin: this.editEndMin,
+      budgetPerPerson: this.editBudget,
+      people: this.editPeople,
+      dietary: this.editNoSpicy ? ['不辣'] : [],
+      needParking: this.editParking,
+      transport: oldC.transport,
+      originName: oldC.originName,
+      rawText: oldC.rawText
+    };
+    const res: PlanEditResult = editPlanWithConstraints(cur, oldC, newC);
+    if (res.plan === null) {
+      this.editMessage = res.feasibility.conflicts.join('；') +
+        (res.feasibility.suggestions.length > 0 ? '。建议：' + res.feasibility.suggestions.join('；') : '');
+      return;
+    }
+    const wasSynced = cur.calendarSynced;
+    const oldIds = cur.calendarEventIds.slice();
+    const keepPeers = cur.syncedPeers;
+    const keepReminder = cur.reminderSet;
+    const wasActive = cur.active;
+    const prefix = cur.activeIndex;
+    if (wasSynced && oldIds.length > 0) {
+      await SystemServices.removeCalendarEvents(context, oldIds);
+    }
+    const oldTotal = cur.totalCostPerPerson;
+    cur.assignFrom(res.plan);
+    cur.active = wasActive;
+    cur.activeIndex = prefix;
+    cur.syncedPeers = keepPeers;
+    cur.reminderSet = keepReminder;
+    cur.calendarSynced = false;
+    cur.calendarEventIds = [];
+    this.constraints = newC;
+    this.intent = finalizeIntent(newC, 'edit', newC.rawText);
+    this.editVisible = false;
+    this.editMessage = '';
+
+    const diffText = this.describeEdit(oldC, newC);
+    const arrivedCount = cur.stopList.filter((s: PlanStop) => s.arrived).length;
+    if (wasActive) {
+      this.progressText = '行程进行中 · ' + arrivedCount + ' / ' + cur.stopList.length + ' 站已到达';
+    }
+    const detail = diffText + ' → 保留 ' + res.keptCount + ' 站' +
+      (res.dropped > 0 ? '，舍去 ' + res.dropped + ' 站' : '') +
+      ' · 人均 ¥' + oldTotal + '→¥' + cur.totalCostPerPerson + '（预算 ¥' + cur.budgetPerPerson + '）';
+    this.traceList = this.traceList.concat([{
+      step: 'edit', label: '调整方案 · 原方案上修改', detail: detail, status: 'done', ms: 0
+    }]);
+    this.syncMessage = '已按新条件调整：' + detail + (keepPeers > 0 ? '；同行者端已同步' : '');
+    if (wasSynced) {
+      const wr = await SystemServices.writePlanToCalendar(context, cur);
+      if (wr.ok) {
+        cur.calendarEventIds = wr.eventIds;
+        cur.calendarSynced = true;
+        this.syncMessage = this.syncMessage + '；系统日历已更新 ' + dateDisplay(cur.dateISO) + ' 共 ' + wr.eventIds.length + ' 条';
+      } else {
+        cur.calendarSynced = false;
+        this.syncMessage = this.syncMessage + '；但日历更新失败：' + wr.message;
+      }
+    }
+    if (cur.reminderSet && cur.stopList.length > 0) {
+      await SystemServices.publishNotification(1002, '途伴 · 行程已调整',
+        '下一站：「' + cur.stopList[0].name + '」，' + fmtMin(cur.returnEndMin) + ' 前到家');
+    }
+    this.persistPlan();
+    this.toast('已调整方案：' + diffText + '（v' + cur.revision + '）');
+  }
+
+  // ==================== 现场校准（早到 / 晚到） ====================
+
+  openCalibrateSheet(): void {
+    if (this.plan === null || this.constraints === null) {
+      return;
+    }
+    if (!this.activeTrip) {
+      this.toast('先点「开始行程」，再按定位或当前时刻校准时间轴');
+      return;
+    }
+    this.calibrateMessage = '';
+    this.calibrateVisible = true;
+  }
+
+  closeCalibrateSheet(): void {
+    this.calibrateVisible = false;
+  }
+
+  /** 行程“当前时刻”：行程当天用真实时钟；非当天（演示 / 提前查看）用开始行程时刻锚定 */
+  private virtualNowMin(): number {
+    const plan = this.plan;
+    if (plan === null) {
+      return 540;
+    }
+    const d = new Date();
+    const real = d.getHours() * 60 + d.getMinutes();
+    if (this.todayISO === plan.dateISO && real >= plan.startMin - 5 && real <= plan.endMin + 120) {
+      return real;
+    }
+    if (this.tripStartedAtMs > 0) {
+      return plan.startMin + Math.floor((Date.now() - this.tripStartedAtMs) / 60000);
+    }
+    return plan.startMin;
+  }
+
+  /**
+   * 现场校准：可先用定位判断是否已到下一站并估算接驳时间，
+   * 再按当前时刻重排剩余时间轴。offsetMin 为演示 / 手动微调（正数=晚到，负数=早到）。
+   */
+  async calibrate(useLocation: boolean, offsetMin: number = 0): Promise<void> {
+    const cur = this.plan;
+    const c = this.constraints;
+    const context = this.ctx;
+    if (cur === null || c === null || context === null || !this.activeTrip || this.calibrateBusy) {
+      return;
+    }
+    this.calibrateBusy = true;
+    const startedAt = Date.now();
+    let geo: GeoPoint | null = null;
+    let geoNote = '';
+    let newlyArrivedName = '';
+    let prefix = 0;
+    while (prefix < cur.stopList.length && cur.stopList[prefix].arrived) {
+      prefix++;
+    }
+    let transitMin = 0;
+
+    if (useLocation) {
+      const granted = await SystemServices.requestLocationPermission(context);
+      if (granted) {
+        geo = await SystemServices.getCurrentLocation();
+      }
+      if (geo === null) {
+        geoNote = '定位不可用，按当前时刻校准';
+      }
+    }
+
+    if (prefix < cur.stopList.length) {
+      const next = cur.stopList[prefix];
+      const dest = getDestination(c.destinationId);
+      let usedGeoTransit = false;
+      if (geo !== null && dest !== undefined) {
+        const distCenter = haversineKm(geo.lat, geo.lng, dest.centerLat, dest.centerLng);
+        if (distCenter <= 25) {
+          const distNext = haversineKm(geo.lat, geo.lng, next.lat, next.lng);
+          if (distNext <= 0.5) {
+            // 定位显示已在下一站范围内：直接判定到达并推进一站
+            newlyArrivedName = next.name;
+            prefix++;
+            geoNote = '定位显示已抵达「' + next.name + '」';
+            // 到站后继续按「从该站到下一站」的计划转场时间衔接
+            usedGeoTransit = false;
+          } else {
+            transitMin = Math.max(3, Math.min(90, Math.round(distNext * 2)));
+            geoNote = '定位距「' + next.name + '」' + fmtDistance(distNext) + '，预计 ' + transitMin + ' 分钟到达';
+            usedGeoTransit = true;
+          }
+        } else if (geoNote.length === 0) {
+          geoNote = '当前不在目的地周边，按计划路程与时刻校准';
+        }
+      }
+      if (prefix < cur.stopList.length && !usedGeoTransit) {
+        if (prefix === 0) {
+          transitMin = dest !== undefined ? travelMinutes(c, dest) : cur.outboundMin;
+        } else {
+          transitMin = estimateTransit(cur.stopList[prefix - 1].zone, cur.stopList[prefix].zone);
+        }
+      }
+    }
+
+    const nowMin = this.virtualNowMin() + offsetMin;
+    const readyMin = prefix >= cur.stopList.length ? nowMin : nowMin + transitMin;
+    const res: RecalibrateResult = recalibrateFrom(cur, c, prefix, readyMin, nowMin);
+    if (res.plan === null) {
+      this.calibrateBusy = false;
+      this.calibrateMessage = res.feasibility.conflicts[0];
+      this.toast(this.calibrateMessage);
+      return;
+    }
+
+    const wasSynced = cur.calendarSynced;
+    const oldIds = cur.calendarEventIds.slice();
+    const keepPeers = cur.syncedPeers;
+    const keepReminder = cur.reminderSet;
+    if (wasSynced && oldIds.length > 0) {
+      await SystemServices.removeCalendarEvents(context, oldIds);
+    }
+    const oldRevision = cur.revision;
+    cur.assignFrom(res.plan);
+    cur.active = true;
+    cur.activeIndex = res.activeIndex;
+    cur.syncedPeers = keepPeers;
+    cur.reminderSet = keepReminder;
+    cur.calendarSynced = false;
+    cur.calendarEventIds = [];
+    // 保留现实校准前的在线解读来源无意义，summaryBy 已为 local
+    const arrivedCount = cur.stopList.filter((s: PlanStop) => s.arrived).length;
+    this.progressText = '行程进行中 · ' + arrivedCount + ' / ' + cur.stopList.length + ' 站已到达';
+
+    let changeText: string;
+    if (res.shiftMin > 2) {
+      changeText = '晚到约 ' + res.shiftMin + ' 分钟，后续已顺延';
+    } else if (res.shiftMin < -2) {
+      changeText = '早到约 ' + (-res.shiftMin) + ' 分钟，后续已前移';
+    } else {
+      changeText = '进度与原计划一致';
+    }
+    if (res.dropped > 0) {
+      changeText = changeText + '，舍去 ' + res.dropped + ' 站';
+    }
+    if (res.deltaMin !== 0) {
+      changeText = changeText + '；预计到家 ' + fmtMin(cur.returnEndMin) +
+        (res.deltaMin > 0 ? '（晚 ' + res.deltaMin + ' 分）' : '（早 ' + (-res.deltaMin) + ' 分）');
+    }
+    const head = (newlyArrivedName.length > 0 ? '已到达「' + newlyArrivedName + '」 · ' : '') +
+      (geoNote.length > 0 ? geoNote + ' · ' : '');
+    const detail = head + '当前 ' + fmtMin(nowMin) + (offsetMin !== 0 ?
+      '（' + (offsetMin > 0 ? '模拟晚到 ' : '模拟早到 ') + Math.abs(offsetMin) + ' 分钟）' : '') +
+      ' · ' + changeText;
+    this.traceList = this.traceList.concat([{
+      step: 'calibrate', label: useLocation ? '现场校准 · 获取定位' : '现场校准 · 时间',
+      detail: detail, status: 'done', ms: Date.now() - startedAt
+    }]);
+    this.calibrateMessage = detail;
+    this.syncMessage = '现场校准（v' + cur.revision + '）：' + changeText +
+      (keepPeers > 0 ? '；同行者端已同步' : '') +
+      (wasSynced ? '；系统日历时间轴已更新' : '；未写入日历，可在本页随时写入');
+
+    if (wasSynced) {
+      const wr = await SystemServices.writePlanToCalendar(context, cur);
+      if (wr.ok) {
+        cur.calendarEventIds = wr.eventIds;
+        cur.calendarSynced = true;
+      } else {
+        cur.calendarSynced = false;
+        this.syncMessage = this.syncMessage + '（日历更新失败：' + wr.message + '）';
+      }
+    }
+    if (cur.reminderSet && cur.stopList.length > 0) {
+      const nextPending = res.activeIndex < cur.stopList.length ? cur.stopList[res.activeIndex] : null;
+      await SystemServices.publishNotification(1002, '途伴 · 时间轴已校准',
+        nextPending !== null
+          ? '下一站「' + nextPending.name + '」建议 ' + fmtMin(nextPending.startMin) + ' 前到，' + fmtMin(cur.returnEndMin) + ' 前到家'
+          : '所有站点已完成，' + fmtMin(cur.returnEndMin) + ' 前到家');
+    }
+    this.persistPlan();
+    this.calibrateVisible = false;
+    const toastMsg = '现场校准完成（v' + oldRevision + '→v' + cur.revision + '）：' + changeText;
+    this.toast(toastMsg);
+    this.calibrateBusy = false;
+  }
+
+  // ==================== 同行分享 / 导入（分享口令） ====================
+
+  /** 用当前方案生成同行分享口令（只含约束与时间轴，不含 API Key） */
+  private buildShareCode(): string {
+    const p = this.plan;
+    const c = this.constraints;
+    if (p === null || c === null) {
+      return '';
+    }
+    try {
+      return ShareCodec.encode(p, c);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  refreshShareCode(): void {
+    this.shareCode = this.buildShareCode();
+  }
+
+  openSharePage(): void {
+    this.refreshShareCode();
+    this.importMessage = '';
+    if (this.navStack !== null) {
+      this.navStack.pushPathByName('share', null);
+    }
+  }
+
+  async copyShareCode(): Promise<void> {
+    const code = this.shareCode.length > 0 ? this.shareCode : this.buildShareCode();
+    if (code.length === 0) {
+      this.toast('当前没有可分享的行程，先生成一份行程');
+      return;
+    }
+    this.shareCode = code;
+    const ok = SystemServices.copyText(code);
+    const context = this.ctx;
+    if (context !== null) {
+      // 记录最近一次复制的口令：本机演示「导入同行者口令」时可一键复用；真实跨设备仍靠粘贴
+      await SystemServices.putString(context, KEY_LAST_SHARE_CODE, code);
+    }
+    const plan = this.plan;
+    if (plan !== null) {
+      if (plan.syncedPeers === 0) {
+        plan.syncedPeers = 1;
+      }
+      this.syncMessage = '分享口令已复制：发给同行者，对方在途伴「同行共享」粘贴导入即可看到同一份时间轴';
+      this.persistPlan();
+    }
+    this.toast(ok ? '分享口令已复制到剪贴板' : '写入剪贴板失败，请长按口令文本手动复制');
+  }
+
+  /** 读取最近一次复制的口令（同设备演示 / 找回刚复制的内容） */
+  async useLastShareCode(): Promise<void> {
+    const context = this.ctx;
+    if (context === null) {
+      return;
+    }
+    const code = await SystemServices.getString(context, KEY_LAST_SHARE_CODE, '');
+    if (code.length === 0) {
+      this.importMessage = '本机还没有复制过分享口令，请先在同行者处复制口令再粘贴';
+      return;
+    }
+    this.importText = code;
+    await this.importShareText(code);
+  }
+
+  /** 尝试从系统剪贴板读取并导入；系统限制读取时给出明确的手动粘贴提示 */
+  async importFromClipboard(): Promise<void> {
+    const text = await SystemServices.readClipboardText();
+    if (text.trim().length === 0) {
+      this.importMessage = '系统未允许读取剪贴板：请长按上方输入框粘贴同行者的 TUBAN1. 口令，或点「用刚复制的口令」';
+      this.toast('未能读取剪贴板，请手动粘贴口令');
+      return;
+    }
+    this.importText = text.trim();
+    await this.importShareText(this.importText);
+  }
+
+  /** 导入口令文本：还原行程与约束，替换当前方案并清理旧日历 */
+  async importShareText(raw: string): Promise<void> {
+    if (this.shareBusy) {
+      return;
+    }
+    const text = raw.trim();
+    if (text.length === 0) {
+      this.importMessage = '请先粘贴同行者发来的分享口令（以 TUBAN1. 开头）';
+      return;
+    }
+    const parsed = ShareCodec.decode(text);
+    if (parsed === null) {
+      this.importMessage = '口令格式不正确或内容不完整，请确认复制了完整的 TUBAN1. 开头口令';
+      return;
+    }
+    const context = this.ctx;
+    if (context === null) {
+      return;
+    }
+    this.shareBusy = true;
+    try {
+      if (this.activeTrip) {
+        SystemServices.stopLocationWatch();
+        this.activeTrip = false;
+        this.trackingMode = 'none';
+        this.trackingMessage = '';
+        this.distanceToNextKm = -1;
+        this.lastGeo = null;
+        this.progressText = '';
+        this.tripStartedAtMs = 0;
+      }
+      const old = this.plan;
+      if (old !== null && old.calendarSynced && old.calendarEventIds.length > 0) {
+        await SystemServices.removeCalendarEvents(context, old.calendarEventIds);
+      }
+      const c = parsed.constraints;
+      const p = parsed.plan;
+      p.calendarSynced = false;
+      p.calendarEventIds = [];
+      p.reminderSet = false;
+      p.active = false;
+      p.activeIndex = 0;
+      p.syncedPeers = 1;
+      for (const s of p.stopList) {
+        s.arrived = false;
+      }
+      this.plan = p;
+      this.constraints = c;
+      this.intent = finalizeIntent(c, 'share', c.rawText);
+      this.usedLlm = p.generatedBy === 'llm';
+      this.degradeReason = '';
+      this.feasibility = null;
+      this.phase = 'done';
+      this.restoredFromDisk = false;
+      this.replanVisible = false;
+      this.replanOptions = [];
+      this.editVisible = false;
+      this.calibrateVisible = false;
+      this.shareCode = '';
+      this.traceList = [
+        {
+          step: 'import', label: '导入同行口令',
+          detail: '来自同行者分享：' + c.destinationName + ' · ' + dateDisplay(c.dateISO) + ' · ' +
+            fmtMin(c.startMin) + '–' + fmtMin(c.endMin) + ' · ' + c.people + ' 人',
+          status: 'done', ms: 0
+        },
+        {
+          step: 'decode', label: '还原行程时间轴',
+          detail: p.stopList.length + ' 站 · 人均 ¥' + p.totalCostPerPerson + '（预算 ¥' + p.budgetPerPerson +
+            '）· 可直接写入日历或继续调整',
+          status: 'done', ms: 0
+        }
+      ];
+      this.syncMessage = '已导入同行者分享的行程（' + dateDisplay(p.dateISO) + ' · ' + p.stopList.length +
+        ' 站）；本机可直接写入日历，调整方案后会再次生成新口令分享';
+      this.importMessage = '导入成功：' + p.title + '（' + p.stopList.length + ' 站）';
+      this.shareCode = this.buildShareCode();
+      this.persistPlan();
+      this.toast('已导入同行者行程：' + p.title);
+      this.openPlan();
+    } catch (e) {
+      const err = e as Error;
+      this.importMessage = '导入失败：' + (err.message !== undefined ? err.message : '未知错误');
+    }
+    this.shareBusy = false;
   }
 
   // ==================== 持久化 ====================

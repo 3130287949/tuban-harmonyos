@@ -3,6 +3,7 @@ import { TripStore } from '../store/TripStore';
 import { HomePage } from '../views/HomePage';
 import { PlanPage } from '../views/PlanPage';
 import { SettingsPage } from '../views/SettingsPage';
+import { SharePage } from '../views/SharePage';
 
 @Entry
 @ComponentV2
@@ -38,6 +39,8 @@ struct Index {
       PlanPage()
     } else if (name === 'settings') {
       SettingsPage()
+    } else if (name === 'share') {
+      SharePage()
     }
   }
 

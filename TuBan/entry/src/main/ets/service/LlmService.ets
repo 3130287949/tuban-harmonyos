@@ -6,6 +6,15 @@ interface ChatRequestBody {
   messages: ChatMessage[];
   temperature: number;
   stream: boolean;
+  /** 输出上限：避免长推理挤占时间导致读超时 */
+  max_tokens?: number;
+}
+
+/** 单次调用选项：按步骤覆盖超时与输出上限 */
+export interface ChatOptions {
+  connectTimeoutMs?: number;
+  readTimeoutMs?: number;
+  maxTokens?: number;
 }
 
 interface ChatResponseMessage {
@@ -46,9 +55,11 @@ export class LlmError extends Error {
  * 仅依赖 @kit.NetworkKit，不引入第三方 SDK，便于离线降级与课堂演示。
  */
 export class LlmService {
-  /** 单次请求读超时（毫秒） */
-  static readonly READ_TIMEOUT: number = 15000;
+  /** 默认单次请求读超时（毫秒） */
+  static readonly READ_TIMEOUT: number = 20000;
   static readonly CONNECT_TIMEOUT: number = 6000;
+  /** 行程解读步骤的读超时：模型生成自然语言比 JSON 抽取更慢 */
+  static readonly SUMMARY_READ_TIMEOUT: number = 30000;
 
   static isConfigured(config: LlmConfig): boolean {
     return config.apiKey.trim().length > 0 && config.baseUrl.trim().length > 0 && config.model.trim().length > 0;
@@ -70,10 +81,15 @@ export class LlmService {
   }
 
   /** 发起一次对话补全，返回助手回复文本 */
-  static async chat(config: LlmConfig, messages: ChatMessage[], temperature: number = 0.2): Promise<string> {
+  static async chat(config: LlmConfig, messages: ChatMessage[], temperature: number = 0.2,
+    options?: ChatOptions): Promise<string> {
     if (!LlmService.isConfigured(config)) {
       throw new LlmError('尚未配置模型 API Key', 'NOT_CONFIGURED');
     }
+    const readTimeout: number = options !== undefined && options.readTimeoutMs !== undefined
+      ? options.readTimeoutMs : LlmService.READ_TIMEOUT;
+    const connectTimeout: number = options !== undefined && options.connectTimeoutMs !== undefined
+      ? options.connectTimeoutMs : LlmService.CONNECT_TIMEOUT;
     const client = http.createHttp();
     const body: ChatRequestBody = {
       model: config.model.trim(),
@@ -81,6 +97,9 @@ export class LlmService {
       temperature: temperature,
       stream: false
     };
+    if (options !== undefined && options.maxTokens !== undefined) {
+      body.max_tokens = options.maxTokens;
+    }
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer ' + config.apiKey.trim()
@@ -91,8 +110,8 @@ export class LlmService {
         header: headers,
         extraData: JSON.stringify(body),
         expectDataType: http.HttpDataType.STRING,
-        connectTimeout: LlmService.CONNECT_TIMEOUT,
-        readTimeout: LlmService.READ_TIMEOUT
+        connectTimeout: connectTimeout,
+        readTimeout: readTimeout
       });
       const text: string = typeof response.result === 'string' ? response.result : JSON.stringify(response.result);
       if (response.responseCode !== 200) {
@@ -121,7 +140,11 @@ export class LlmService {
         throw e as LlmError;
       }
       const err = e as Error;
-      throw new LlmError('网络请求失败：' + (err.message !== undefined ? err.message : '未知错误'), 'NETWORK');
+      const raw = err.message !== undefined ? err.message : '未知错误';
+      if (/timeout|timed out|超时/i.test(raw)) {
+        throw new LlmError('请求超时（' + Math.round(readTimeout / 1000) + ' 秒内未返回）', 'TIMEOUT');
+      }
+      throw new LlmError('网络请求失败：' + raw, 'NETWORK');
     } finally {
       client.destroy();
     }
