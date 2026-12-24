@@ -1,20 +1,6 @@
 {
   "app": {
-    "signingConfigs": [
-      {
-        "name": "default",
-        "type": "HarmonyOS",
-        "material": {
-          "storePassword": "REDACTED_STORE_PASSWORD",
-          "certpath": "key/TuBan.cer",
-          "keyAlias": "xing",
-          "keyPassword": "REDACTED_KEY_PASSWORD",
-          "profile": "key/TuBanRelease.p7b",
-          "signAlg": "SHA256withECDSA",
-          "storeFile": "key/.p12"
-        }
-      }
-    ],
+    "signingConfigs": [],
     "products": [
       {
         "name": "default",
