@@ -9,12 +9,9 @@
 | # | 交付物 | 位置 |
 |---|---|---|
 | 1 | 需求文档 | [需求文档.md](./需求文档.md) |
-| 2 | 选题论证 | [选题论证.md](./选题论证.md) |
-| 3 | 可运行工程源码 | [TuBan/](./TuBan)（ArkTS Stage 模型，API 26）· 提交记录即开发过程（`git log`） |
-| 4 | 技术实现说明（1 页） | [docs/技术实现说明.md](./docs/技术实现说明.md) |
-| 5 | 测试与验证 | [docs/测试与验证.md](./docs/测试与验证.md) · 截图 [docs/screenshots/](./docs/screenshots) |
-| 6 | 发布准备产物 | [docs/发布准备.md](./docs/发布准备.md)（签名配置 / 上架文案）· 图标 [docs/icon/](./docs/icon) · release 签名包 `entry-default-signed.hap` / `TuBan-default-signed.app` |
-| 7 | 现场答辩演示 | [docs/答辩演示脚本.md](./docs/答辩演示脚本.md) |
+| 2 | 可运行工程源码 | [TuBan/](./TuBan)（ArkTS Stage 模型，API 26）· 提交记录即开发过程（`git log`） |
+| 3 | 技术实现说明（1 页） | [docs/技术实现说明.md](./docs/技术实现说明.md) |
+| 4 | 测试与验证 | [docs/测试与验证.md](./docs/测试与验证.md) · 截图 [docs/screenshots/](./docs/screenshots) |
 
 ## 快速运行
 
