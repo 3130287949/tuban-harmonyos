@@ -8,6 +8,8 @@ interface ChatRequestBody {
   stream: boolean;
   /** 输出上限：避免长推理挤占时间导致读超时 */
   max_tokens?: number;
+  /** 通义千问兼容接口：关闭思考模式，显著降低结构化输出耗时 */
+  enable_thinking?: boolean;
 }
 
 /** 单次调用选项：按步骤覆盖超时与输出上限 */
@@ -15,6 +17,8 @@ export interface ChatOptions {
   connectTimeoutMs?: number;
   readTimeoutMs?: number;
   maxTokens?: number;
+  /** 对千问系列模型关闭思考模式（其他服务商不下发该字段，避免不兼容） */
+  disableThinking?: boolean;
 }
 
 interface ChatResponseMessage {
@@ -61,6 +65,14 @@ export class LlmService {
   /** 行程解读步骤的读超时：模型生成自然语言比 JSON 抽取更慢 */
   static readonly SUMMARY_READ_TIMEOUT: number = 30000;
 
+  /** 千问 / DashScope 兼容端点支持 enable_thinking=false，其余服务商不下发 */
+  static supportsDisableThinking(config: LlmConfig): boolean {
+    const url = config.baseUrl.toLowerCase();
+    const model = config.model.toLowerCase();
+    return url.indexOf('qianwen') >= 0 || url.indexOf('dashscope') >= 0 || url.indexOf('aliyuncs') >= 0 ||
+      model.indexOf('qwen') >= 0;
+  }
+
   static isConfigured(config: LlmConfig): boolean {
     return config.apiKey.trim().length > 0 && config.baseUrl.trim().length > 0 && config.model.trim().length > 0;
   }
@@ -99,6 +111,10 @@ export class LlmService {
     };
     if (options !== undefined && options.maxTokens !== undefined) {
       body.max_tokens = options.maxTokens;
+    }
+    if (options !== undefined && options.disableThinking === true &&
+      LlmService.supportsDisableThinking(config)) {
+      body.enable_thinking = false;
     }
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',

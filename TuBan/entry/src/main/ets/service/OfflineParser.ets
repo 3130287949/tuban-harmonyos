@@ -156,6 +156,33 @@ export function extractDietary(text: string): string[] {
   return list;
 }
 
+/** 抽取同行偏好（与 PREF_OPTIONS 对齐；不辣由 extractDietary 处理） */
+export function extractPreferences(text: string): string[] {
+  const list: string[] = [];
+  if (/少走|不想走|走路少|轻松|不累|休闲/.test(text)) {
+    list.push('少走路');
+  }
+  if (/亲子|小孩|孩子|带娃|儿童/.test(text)) {
+    list.push('亲子友好');
+  }
+  if (/室内|怕晒|怕热|避暑|下雨|雨天/.test(text)) {
+    list.push('室内优先');
+  }
+  if (/拍照|出片|打卡/.test(text)) {
+    list.push('拍照出片');
+  }
+  if (/不排队|少排队|错峰|别排队/.test(text)) {
+    list.push('少排队');
+  }
+  if (/省钱|便宜|性价比|低预算/.test(text)) {
+    list.push('省钱优先');
+  }
+  if (/慢节奏|悠闲|慢慢逛|不赶/.test(text)) {
+    list.push('慢节奏');
+  }
+  return list;
+}
+
 /** 抽取出行方式 */
 export function extractTransport(text: string): TransportMode {
   if (/自驾|开车|驾车|自己开车|驱车/.test(text)) {
@@ -219,6 +246,7 @@ export function offlineParse(text: string, todayISO: string): IntentResult {
     people: extractPeople(text),
     dietary: extractDietary(text),
     needParking: /停车|车位|泊车/.test(text),
+    preferences: extractPreferences(text),
     transport: extractTransport(text),
     originName: dest !== undefined ? dest.originName : '杭州·城西',
     rawText: text
@@ -233,7 +261,13 @@ export function finalizeIntent(c: TripConstraints, source: string, rawText: stri
   const lines: string[] = [];
   if (c.destinationId === '') {
     missing.push('destination');
-    lines.push('你想去哪里？目前离线知识库收录「青溪古镇」「白鹭湾艺术村」两个目的地。');
+    const named = c.destinationName.length > 0 && c.destinationName !== '未指定目的地';
+    if (named) {
+      lines.push('「' + c.destinationName + '」未被离线知识库收录：配置在线模型后可由 Agent 现场分析附近的景点与饭店；' +
+        '也可改去已收录的「青溪古镇」「白鹭湾艺术村」。');
+    } else {
+      lines.push('你想去哪里？目前离线知识库收录「青溪古镇」「白鹭湾艺术村」，配置在线模型后也可分析其他目的地。');
+    }
   }
   if (c.transport === TransportMode.UNKNOWN) {
     missing.push('transport');

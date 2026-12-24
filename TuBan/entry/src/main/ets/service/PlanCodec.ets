@@ -44,6 +44,7 @@ interface PlanDTO {
   budgetPerPerson?: number;
   people?: number;
   dietary?: string[];
+  preferences?: string[];
   transport?: string;
   summary?: string;
   warnings?: string[];
@@ -133,6 +134,7 @@ export class PlanCodec {
       budgetPerPerson: plan.budgetPerPerson,
       people: plan.people,
       dietary: plan.dietary,
+      preferences: plan.preferences,
       transport: plan.transport as string,
       summary: plan.summary,
       warnings: plan.warnings,
@@ -175,6 +177,7 @@ export class PlanCodec {
       plan.budgetPerPerson = num(dto.budgetPerPerson, 200);
       plan.people = num(dto.people, 2);
       plan.dietary = strArray(dto.dietary);
+      plan.preferences = strArray(dto.preferences);
       plan.warnings = strArray(dto.warnings);
       plan.suggestions = strArray(dto.suggestions);
       plan.summary = str(dto.summary, '');
@@ -237,6 +240,16 @@ export class PlanCodec {
       const dto = JSON.parse(json) as TripConstraints;
       if (typeof dto.destinationId !== 'string' || dto.destinationId.length === 0) {
         return null;
+      }
+      // 兼容旧版本持久化的约束：补齐后加字段
+      if (!Array.isArray(dto.dietary)) {
+        dto.dietary = [];
+      }
+      if (!Array.isArray(dto.preferences)) {
+        dto.preferences = [];
+      }
+      if (typeof dto.needParking !== 'boolean') {
+        dto.needParking = false;
       }
       return dto;
     } catch (e) {

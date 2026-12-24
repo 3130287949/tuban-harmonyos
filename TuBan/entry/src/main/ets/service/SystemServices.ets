@@ -18,6 +18,7 @@ export const KEY_LLM_MODEL = 'llm_model';
 export const KEY_LAST_PLAN = 'last_plan_json';
 export const KEY_LAST_CONSTRAINTS = 'last_constraints_json';
 export const KEY_LAST_SHARE_CODE = 'last_share_code';
+export const KEY_DYNAMIC_BUNDLE = 'dynamic_poi_bundles_json';
 export const KEY_DEFAULT_BASE_URL = 'https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1';
 export const KEY_DEFAULT_MODEL = 'qwen3.7-plus';
 

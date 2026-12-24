@@ -11,11 +11,13 @@ import {
   TripConstraints,
   TransportMode,
   DisruptionType,
-  PoiType
+  PoiType,
+  PREF_OPTIONS
 } from '../model/Models';
-import { getDestination, getPoisByDestination, matchDestination } from '../data/PoiData';
+import { getDestination, getPoisByDestination, matchDestination, registerDynamicBundle } from '../data/PoiData';
 import { finalizeIntent, offlineParse } from './OfflineParser';
 import { LlmService } from './LlmService';
+import { PoiDiscovery } from './PoiDiscovery';
 import { buildPlan, buildReplanOptions, travelMinutes, travelCostPerPerson } from './ItinerarySolver';
 import { resolveDateISO, weekdayCN, fmtMin } from '../utils/TimeUtil';
 
@@ -29,6 +31,7 @@ interface LlmIntentDto {
   people?: number;
   dietary?: string[];
   needParking?: boolean;
+  preferences?: string[];
   transport?: string;
   missing?: string[];
   followUp?: string;
@@ -63,15 +66,16 @@ const INTENT_SYSTEM_PROMPT: string =
   '- people: number，同行人数\n' +
   '- dietary: string[]，忌口，如 ["不辣"]\n' +
   '- needParking: boolean，是否要求停车位\n' +
+  '- preferences: string[]，同行偏好，可多选，取值仅限 "少走路"|"亲子友好"|"室内优先"|"拍照出片"|"少排队"|"省钱优先"|"慢节奏"，未提及给 []\n' +
   '- transport: "drive"（自驾）| "transit"（公共交通）| "unknown"\n' +
   '- missing: string[]，缺失且影响规划的关键项，取值 "destination" / "transport"\n' +
   '- followUp: string，需要向用户追问的一句话，没有缺失则为空串\n' +
   '规则：用户没有提到的字段不要编造；时间缺失按 09:00 出发、18:00 前返回；预算缺失按 200；人数缺失按 2；' +
   '出行方式未提及必须填 "unknown"；不要追问预算、人数等有默认值的字段。\n' +
   '示例输入：周日 2 人自驾去白鹭湾艺术村，10 点出发，17 点前到家，人均 150，要能停车，朋友不吃辣\n' +
-  '示例输出：{"destination":"白鹭湾艺术村","dateLabel":"周日","startTime":"10:00","endTime":"17:00","budgetPerPerson":150,"people":2,"dietary":["不辣"],"needParking":true,"transport":"drive","missing":[],"followUp":""}\n' +
+  '示例输出：{"destination":"白鹭湾艺术村","dateLabel":"周日","startTime":"10:00","endTime":"17:00","budgetPerPerson":150,"people":2,"dietary":["不辣"],"needParking":true,"preferences":["室内优先"],"transport":"drive","missing":[],"followUp":""}\n' +
   '示例输入：周六去古镇，9 点出发，18 点前回，人均 200，要能停车，阿哲不吃辣\n' +
-  '示例输出：{"destination":"青溪古镇","dateLabel":"周六","startTime":"09:00","endTime":"18:00","budgetPerPerson":200,"people":2,"dietary":["不辣"],"needParking":true,"transport":"unknown","missing":["transport"],"followUp":"从杭州·城西过去约 70 分钟车程，打算自驾还是公共交通？"}';
+  '示例输出：{"destination":"青溪古镇","dateLabel":"周六","startTime":"09:00","endTime":"18:00","budgetPerPerson":200,"people":2,"dietary":["不辣"],"needParking":true,"preferences":["少走路"],"transport":"unknown","missing":["transport"],"followUp":"从杭州·城西过去约 70 分钟车程，打算自驾还是公共交通？"}';
 
 const SUMMARY_SYSTEM_PROMPT: string =
   '你是「途伴」的行程讲解员。根据用户约束与行程数据，用两句话（合计不超过 80 字）说明：①时间节奏如何安排；' +
@@ -161,6 +165,16 @@ function mergeLlmIntent(base: IntentResult, dto: LlmIntentDto, text: string, tod
   if (typeof dto.needParking === 'boolean') {
     c.needParking = dto.needParking;
   }
+  if (Array.isArray(dto.preferences)) {
+    const list: string[] = [];
+    for (const item of dto.preferences) {
+      if (typeof item === 'string' && PREF_OPTIONS.indexOf(item) >= 0 &&
+        item !== '不辣' && list.indexOf(item) < 0) {
+        list.push(item);
+      }
+    }
+    c.preferences = list;
+  }
   if (typeof dto.transport === 'string') {
     if (dto.transport === 'drive') {
       c.transport = TransportMode.DRIVE;
@@ -193,6 +207,9 @@ function describeConstraints(c: TripConstraints): string {
   if (c.needParking) {
     parts.push('需停车');
   }
+  if (c.preferences.length > 0) {
+    parts.push(c.preferences.join('/'));
+  }
   return parts.join(' · ');
 }
 
@@ -220,7 +237,7 @@ export class AgentService {
         { role: 'user', content: '用户输入：' + text }
       ];
       try {
-        const raw = await LlmService.chat(config, messages, 0.1);
+        const raw = await LlmService.chat(config, messages, 0.1, { disableThinking: true });
         const dto = JSON.parse(LlmService.extractJson(raw)) as LlmIntentDto;
         intent = mergeLlmIntent(offline, dto, text, todayISO);
         usedLlm = true;
@@ -259,14 +276,15 @@ export class AgentService {
 
     const t0 = Date.now();
     if (dest === undefined) {
-      trace.push(makeTrace('searchPOI', 'searchPOI · 检索点位', '未找到目的地「' + c.destinationName + '」', 'failed', 0));
+      trace.push(makeTrace('searchPOI', 'searchPOI · 检索点位',
+        '未找到目的地「' + c.destinationName + '」', 'failed', 0));
       return {
         intent: intent,
         plan: null,
         feasibility: {
           ok: false,
-          conflicts: ['离线 POI 知识库暂未收录「' + c.destinationName + '」'],
-          suggestions: ['换成「青溪古镇」或「白鹭湾艺术村」即可生成可执行行程']
+          conflicts: ['目的地「' + c.destinationName + '」未被离线知识库收录，在线分析也未返回可用点位'],
+          suggestions: ['改用已收录的「青溪古镇」或「白鹭湾艺术村」，或检查在线模型配置后重试']
         },
         trace: trace,
         usedLlm: usedLlm,
@@ -336,13 +354,61 @@ export class AgentService {
     };
   }
 
-  /** 一站式入口：理解 + 规划（需要追问时 plan 为 null 且 needFollowUp=true） */
+  /**
+   * 一站式入口：理解 + （未收录目的地时在线分析周边景点/饭店）+ 规划。
+   * 需要追问时 plan 为 null 且 needFollowUp=true。
+   */
   static async run(text: string, todayISO: string, config: LlmConfig): Promise<AgentPlanOutcome> {
     const understood = await AgentService.understand(text, todayISO, config);
+    let intent: IntentResult = understood.intent;
     if (understood.needFollowUp) {
-      return understood;
+      const c = intent.constraints;
+      const unknownNamed = intent.missing.indexOf('destination') >= 0 &&
+        c.destinationName.length > 0 && c.destinationName !== '未指定目的地';
+      if (unknownNamed) {
+        // 用户明确说了目的地但离线知识库未收录：由 Agent 现场分析该地及周边景点 / 饭店
+        const t = Date.now();
+        if (LlmService.isConfigured(config)) {
+          try {
+            const bundle = await PoiDiscovery.discover(c.destinationName, text, config);
+            registerDynamicBundle(bundle.dest, bundle.pois);
+            c.destinationId = bundle.dest.id;
+            c.destinationName = bundle.dest.name;
+            c.originName = bundle.dest.originName;
+            intent = finalizeIntent(c, intent.source, text);
+            understood.intent = intent;
+            let foodCount = 0;
+            for (const p of bundle.pois) {
+              if (p.type === PoiType.FOOD) {
+                foodCount++;
+              }
+            }
+            understood.trace.push(makeTrace('discoverPOI', 'discoverPOI · 分析未收录目的地',
+              '在线 LLM 分析「' + bundle.dest.name + '」周边：景点/体验 ' + (bundle.pois.length - foodCount) +
+                ' 个 · 饭店 ' + foodCount + ' 个 · 单程 ' + bundle.dest.driveKm + ' km / ' + bundle.dest.driveMin + ' 分钟',
+              'done', Date.now() - t));
+          } catch (e) {
+            const err = e as Error;
+            const reason = err.message !== undefined ? err.message : '在线分析失败';
+            understood.trace.push(makeTrace('discoverPOI', 'discoverPOI · 分析未收录目的地',
+              '在线分析「' + c.destinationName + '」未成功：' + reason, 'failed', Date.now() - t));
+            intent.followUp = '「' + c.destinationName + '」未被离线知识库收录，在线分析附近景点与饭店也未成功（' +
+              reason + '）。可改去「青溪古镇」「白鹭湾艺术村」，或检查模型配置后重试。';
+            intent.missing = ['destination'];
+            understood.intent = intent;
+          }
+        } else {
+          intent.followUp = '「' + c.destinationName + '」未被离线知识库收录；配置在线模型后可由 Agent 现场分析附近的景点与饭店。' +
+            '也可改去「青溪古镇」「白鹭湾艺术村」。';
+          understood.intent = intent;
+        }
+      }
+      if (intent.missing.length > 0) {
+        understood.needFollowUp = true;
+        return understood;
+      }
     }
-    const planned = await AgentService.planWithConstraints(understood.intent, config, understood.usedLlm);
+    const planned = await AgentService.planWithConstraints(intent, config, understood.usedLlm);
     planned.trace = understood.trace.concat(planned.trace);
     planned.degradeReason = understood.degradeReason;
     return planned;
@@ -367,7 +433,8 @@ export class AgentService {
     // 仅需不超过 80 字解读：限制 max_tokens 并把读超时放宽到 30 秒，减少“模型在思考、请求先超时”
     const raw = await LlmService.chat(config, messages, 0.3, {
       readTimeoutMs: LlmService.SUMMARY_READ_TIMEOUT,
-      maxTokens: 120
+      maxTokens: 120,
+      disableThinking: true
     });
     let text = raw.trim().replace(/\n+/g, ' ');
     if (text.length > 120) {

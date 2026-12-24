@@ -31,6 +31,18 @@ export enum PoiZone {
   NEARBY = 'nearby'
 }
 
+/** 同行偏好（调整方案 / 需求解析可多选；「不辣」会同步写入 dietary 用于筛选午餐） */
+export const PREF_OPTIONS: string[] = [
+  '不辣',
+  '少走路',
+  '亲子友好',
+  '室内优先',
+  '拍照出片',
+  '少排队',
+  '省钱优先',
+  '慢节奏'
+];
+
 /** 用户约束（由自然语言抽取） */
 export interface TripConstraints {
   destinationId: string;
@@ -43,6 +55,8 @@ export interface TripConstraints {
   people: number;
   dietary: string[];     // 例如 ['不辣']
   needParking: boolean;
+  /** 同行偏好（少走路 / 亲子友好 / 室内优先 / 拍照出片 / 少排队 / 省钱优先 / 慢节奏） */
+  preferences: string[];
   transport: TransportMode;
   originName: string;
   rawText: string;
@@ -177,6 +191,7 @@ export class Plan {
   @Trace budgetPerPerson: number = 0;
   @Trace people: number = 1;
   @Trace dietary: string[] = [];
+  @Trace preferences: string[] = [];
   @Trace transport: TransportMode = TransportMode.DRIVE;
   @Trace summary: string = '';
   @Trace warnings: string[] = [];
@@ -223,6 +238,7 @@ export class Plan {
     copy.active = source.active;
     copy.activeIndex = source.activeIndex;
     copy.dietary = source.dietary.slice();
+    copy.preferences = source.preferences.slice();
     copy.warnings = source.warnings.slice();
     copy.suggestions = source.suggestions.slice();
     copy.calendarEventIds = source.calendarEventIds.slice();
@@ -254,6 +270,7 @@ export class Plan {
     this.budgetPerPerson = source.budgetPerPerson;
     this.people = source.people;
     this.dietary = source.dietary.slice();
+    this.preferences = source.preferences.slice();
     this.transport = source.transport;
     this.summary = source.summary;
     this.warnings = source.warnings.slice();

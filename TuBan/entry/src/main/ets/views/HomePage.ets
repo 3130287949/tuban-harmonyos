@@ -57,6 +57,11 @@ export struct HomePage {
     for (const d of c.dietary) {
       list.push(d);
     }
+    for (const pref of c.preferences) {
+      if (list.indexOf(pref) < 0) {
+        list.push(pref);
+      }
+    }
     if (c.needParking) {
       list.push('需停车');
     }
@@ -386,33 +391,6 @@ export struct HomePage {
     })
   }
 
-  @Builder
-  featureCard(title: string, sub: string, tint: ResourceColor) {
-    Column() {
-      Row()
-        .width(10)
-        .height(10)
-        .borderRadius(5)
-        .backgroundColor(tint)
-      Text(title)
-        .fontSize(13)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.ink'))
-        .margin({ top: 9 })
-      Text(sub)
-        .fontSize(11)
-        .fontColor($r('app.color.ink_3'))
-        .margin({ top: 4 })
-        .lineHeight(16)
-    }
-    .alignItems(HorizontalAlign.Start)
-    .padding(12)
-    .backgroundColor($r('app.color.card'))
-    .borderRadius(16)
-    .layoutWeight(1)
-    .height(104)
-  }
-
   build() {
     Scroll() {
       Column() {
@@ -457,21 +435,6 @@ export struct HomePage {
             && this.store.phase !== 'infeasible') {
             this.continueCard()
           }
-
-          Row({ space: 8 }) {
-            this.featureCard('离线可规划', '断网时自动降级为本地规则与 POI 缓存', $r('app.color.brand'))
-            this.featureCard('到点提醒', '定位 + 地理提醒，靠近下一站自动通知', $r('app.color.accent'))
-            this.featureCard('异常重排', '排队、降雨、闭店一键给出替代方案', $r('app.color.warn'))
-          }
-          .width('100%')
-          .margin({ top: 18 })
-
-          Text('POI 知识库与求解引擎全程离线可用 · 行程与 API Key 仅保存在本机')
-            .fontSize(11)
-            .fontColor($r('app.color.ink_3'))
-            .margin({ top: 18 })
-            .textAlign(TextAlign.Center)
-            .width('100%')
         }
         .width('100%')
         .padding({ left: 16, right: 16 })

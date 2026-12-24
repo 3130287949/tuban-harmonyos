@@ -1,5 +1,6 @@
 import { util } from '@kit.ArkTS';
-import { Plan, TripConstraints } from '../model/Models';
+import { DestinationInfo, Plan, Poi, TripConstraints } from '../model/Models';
+import { getDynamicBundle, registerDynamicBundle } from '../data/PoiData';
 import { PlanCodec } from './PlanCodec';
 
 /** 分享口令前缀，便于识别与版本升级 */
@@ -10,12 +11,20 @@ interface SharePayload {
   v: number;
   c: string;
   p: string;
+  /** 动态目的地包（在线分析得到的未收录目的地与点位），静态目的地为空串 */
+  b: string;
 }
 
 interface SharePayloadDTO {
   v?: number;
   c?: string;
   p?: string;
+  b?: string;
+}
+
+interface ShareBundleDto {
+  dest?: DestinationInfo;
+  pois?: Poi[];
 }
 
 export interface ShareImport {
@@ -41,10 +50,12 @@ export class ShareCodec {
     for (const s of clean.stopList) {
       s.arrived = false;
     }
+    const dyn = getDynamicBundle(clean.destinationId);
     const payload: SharePayload = {
       v: 1,
       c: PlanCodec.encodeConstraints(constraints),
-      p: PlanCodec.encode(clean)
+      p: PlanCodec.encode(clean),
+      b: dyn !== null ? JSON.stringify(dyn) : ''
     };
     const encoder = util.TextEncoder.create('utf-8');
     const bytes = encoder.encodeInto(JSON.stringify(payload));
@@ -82,6 +93,17 @@ export class ShareCodec {
       }
       if (plan.destinationId.length === 0 || plan.stopList.length === 0) {
         return null;
+      }
+      // 对方设备收到动态目的地行程时，把目的地与点位一并还原，才能继续调整 / 重规划 / 查看介绍
+      if (typeof dto.b === 'string' && dto.b.length > 0) {
+        try {
+          const raw = JSON.parse(dto.b) as ShareBundleDto;
+          if (raw.dest !== undefined && raw.dest.id === plan.destinationId && Array.isArray(raw.pois)) {
+            registerDynamicBundle(raw.dest, raw.pois);
+          }
+        } catch (e) {
+          // 动态包损坏时仍可查看时间轴，仅无法继续在线调整
+        }
       }
       return { plan: plan, constraints: constraints };
     } catch (e) {

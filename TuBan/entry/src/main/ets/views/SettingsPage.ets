@@ -217,35 +217,13 @@ export struct SettingsPage {
             .borderRadius(20)
             .alignItems(HorizontalAlign.Start)
 
-            // ---- 降级策略 ----
-            Column() {
-              Text('降级与兜底策略')
-                .fontSize(16)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.ink'))
-              Column() {
-                this.tipLine('网络不可用 / 模型超时（默认 20 秒，解读 30 秒）', '自动切换到本地规则引擎，界面标注「离线规划模式」')
-                this.tipLine('未配置 API Key', '直接使用离线规则引擎，不发起任何网络请求')
-                this.tipLine('拒绝定位权限', '到达提醒停用并明示，行程查看与重规划不受影响')
-                this.tipLine('拒绝日历权限', '不写入系统日程，其余功能正常，可稍后在系统设置中开启')
-              }
-              .width('100%')
-              .margin({ top: 6 })
-            }
-            .width('100%')
-            .padding(16)
-            .backgroundColor($r('app.color.card'))
-            .borderRadius(20)
-            .margin({ top: 14 })
-            .alignItems(HorizontalAlign.Start)
-
             // ---- 隐私 ----
             Column() {
               Text('数据与隐私')
                 .fontSize(16)
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.ink'))
-              Text('· POI 知识库与求解引擎内置于安装包，离线可用\n· API Key 与最近一次行程仅保存在本机首选项，不上传\n· 仅在你填写 Key 并生成行程时，才向所配置的模型服务发送自然语言需求')
+              Text('· API Key 与最近一次行程仅保存在本机首选项，不上传\n· 仅在你填写 Key 并生成行程时，才向所配置的模型服务发送自然语言需求')
                 .fontSize(12)
                 .fontColor($r('app.color.ink_2'))
                 .margin({ top: 8 })
@@ -275,7 +253,7 @@ export struct SettingsPage {
                 .fontSize(16)
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.ink'))
-              Text('版本 1.0.0 · HarmonyOS NEXT 期末综合大作业\n离线知识库覆盖 2 个近郊目的地、21 个 POI 点位\nAgent 链路：意图识别 → 约束抽取 → 工具调用 → 时间窗求解 → 解读呈现')
+              Text('版本 1.0.0 · HarmonyOS NEXT 期末综合大作业\nAgent 链路：意图识别 → 约束抽取 → 工具调用 → 时间窗求解 → 解读呈现')
                 .fontSize(12)
                 .fontColor($r('app.color.ink_2'))
                 .margin({ top: 8 })
@@ -300,30 +278,5 @@ export struct SettingsPage {
       .backgroundColor($r('app.color.page_bg'))
     }
     .hideTitleBar(true)
-  }
-
-  @Builder
-  tipLine(title: string, detail: string) {
-    Row() {
-      Text('·')
-        .fontSize(12)
-        .fontColor($r('app.color.brand'))
-        .margin({ right: 6 })
-      Column() {
-        Text(title)
-          .fontSize(13)
-          .fontColor($r('app.color.ink'))
-        Text(detail)
-          .fontSize(12)
-          .fontColor($r('app.color.ink_3'))
-          .margin({ top: 2 })
-          .lineHeight(17)
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-    }
-    .width('100%')
-    .margin({ top: 10 })
-    .alignItems(VerticalAlign.Top)
   }
 }

@@ -7,6 +7,7 @@ import {
   PlanStop,
   Poi,
   PoiType,
+  PREF_OPTIONS,
   ReplanOption,
   TransportMode,
   TripConstraints
@@ -67,6 +68,11 @@ export struct PlanPage {
     list.push(p.transport === TransportMode.DRIVE ? '自驾' : '公共交通');
     for (const d of p.dietary) {
       list.push(d);
+    }
+    for (const pref of p.preferences) {
+      if (list.indexOf(pref) < 0) {
+        list.push(pref);
+      }
     }
     if (this.hasParkingConstraint()) {
       list.push('需停车');
@@ -267,6 +273,10 @@ export struct PlanPage {
       return '出发时间';
     }
     return '返程到家';
+  }
+
+  private prefSelected(pref: string): boolean {
+    return this.store.editPrefs.indexOf(pref) >= 0;
   }
 
   // ==================== 头部 ====================
@@ -977,8 +987,8 @@ export struct PlanPage {
       }
 
       Row({ space: 8 }) {
-        Button('调整方案 · 加人/预算/时间')
-          .fontSize(12)
+        Button('调整方案 · 加人/预算/偏好')
+          .fontSize(11)
           .fontColor($r('app.color.brand'))
           .backgroundColor($r('app.color.brand_soft'))
           .height(40)
@@ -1423,7 +1433,7 @@ export struct PlanPage {
         }
         .width('100%')
 
-        Text('保留当前站点与顺序，只按新条件就地重算：加人只重算人均分摊与预算；改时间则保留已到达站点、顺延或压缩后续；超预算/超时会从尾部舍去站点。已写入的日历与同行者端会同步更新。')
+        Text('保留当前站点与顺序，只按新条件就地重算：加人只重算人均分摊与预算；改时间则保留已到达站点、顺延或压缩后续；勾选同行偏好会把未到达且明显冲突的站点换成更匹配的候选；超预算/超时会从尾部舍去站点。已写入的日历与同行者端会同步更新。')
           .fontSize(12)
           .fontColor($r('app.color.ink_2'))
           .lineHeight(18)
@@ -1436,33 +1446,29 @@ export struct PlanPage {
           this.stepperRow('start', 15)
           this.stepperRow('end', 15)
 
-          Row({ space: 8 }) {
-            Text('停车')
-              .fontSize(14)
-              .fontColor($r('app.color.ink'))
-              .width(84)
-            Text(this.store.editParking ? '需要停车位 ✓' : '不需要停车位')
-              .fontSize(13)
-              .fontColor(this.store.editParking ? $r('app.color.brand') : $r('app.color.ink_3'))
-              .backgroundColor(this.store.editParking ? $r('app.color.brand_soft') : $r('app.color.page_bg'))
-              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-              .borderRadius(11)
-              .onClick(() => {
-                this.store.toggleEditParking();
-              })
-            Text(this.store.editNoSpicy ? '忌口：不辣 ✓' : '忌口：无')
-              .fontSize(13)
-              .fontColor(this.store.editNoSpicy ? $r('app.color.accent') : $r('app.color.ink_3'))
-              .backgroundColor(this.store.editNoSpicy ? $r('app.color.accent_soft') : $r('app.color.page_bg'))
-              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-              .borderRadius(11)
-              .onClick(() => {
-                this.store.toggleEditNoSpicy();
-              })
+          Text('同行偏好（可多选）')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.ink_2'))
+            .margin({ top: 6, bottom: 2 })
+            .width('100%')
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(PREF_OPTIONS, (pref: string) => {
+              Text(this.prefSelected(pref) ? pref + ' ✓' : pref)
+                .fontSize(13)
+                .fontColor(this.prefSelected(pref) ?
+                  (pref === '不辣' ? $r('app.color.accent') : $r('app.color.brand')) : $r('app.color.ink_2'))
+                .backgroundColor(this.prefSelected(pref) ?
+                  (pref === '不辣' ? $r('app.color.accent_soft') : $r('app.color.brand_soft')) : $r('app.color.page_bg'))
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                .borderRadius(11)
+                .margin({ right: 8, bottom: 8 })
+                .onClick(() => {
+                  this.store.toggleEditPref(pref);
+                })
+            }, (pref: string) => pref)
           }
           .width('100%')
-          .height(48)
-          .alignItems(VerticalAlign.Center)
         }
         .width('100%')
         .padding({ left: 12, right: 12, top: 4, bottom: 4 })

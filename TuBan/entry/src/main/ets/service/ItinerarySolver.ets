@@ -78,7 +78,13 @@ function lunchCandidates(pois: Poi[], c: TripConstraints): Poi[] {
       list = parked;
     }
   }
-  list.sort((a: Poi, b: Poi) => (b.rating - a.rating) || (a.costPerPerson - b.costPerPerson));
+  if (c.preferences.indexOf('省钱优先') >= 0) {
+    list.sort((a: Poi, b: Poi) => (a.costPerPerson - b.costPerPerson) || (b.rating - a.rating));
+  } else if (c.preferences.indexOf('室内优先') >= 0) {
+    list.sort((a: Poi, b: Poi) => ((a.indoor ? 1 : 0) - (b.indoor ? 1 : 0)) || (b.rating - a.rating));
+  } else {
+    list.sort((a: Poi, b: Poi) => (b.rating - a.rating) || (a.costPerPerson - b.costPerPerson));
+  }
   return list;
 }
 
@@ -156,7 +162,7 @@ function buildTip(poi: Poi, c: TripConstraints): string {
     return '周末 11:00 后常排队 30–40 分钟，建议错峰或提前取号';
   }
   if (c.needParking && !poi.parking) {
-    return '无专属车位，可停古镇游客中心停车场（步行约 6 分钟，¥10/次）';
+    return '无专属车位，可停附近公共停车场（步行约 6 分钟）';
   }
   if (poi.indoor) {
     return '室内点位，雨天可照常进行';
@@ -171,7 +177,69 @@ interface PickResult {
   transitKm: number;
 }
 
-/** 评分：同类里优先高分、少排队、有车位、不走远路 */
+function prefEnabled(c: TripConstraints, name: string): boolean {
+  return c.preferences.indexOf(name) >= 0;
+}
+
+function hasAnyTag(tags: string[], keyword: string): boolean {
+  for (const t of tags) {
+    if (t.indexOf(keyword) >= 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasPhotoTag(tags: string[]): boolean {
+  for (const t of tags) {
+    if (/拍照|出片|日落|网红|古镇核心|美术馆/.test(t)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 站点是否与当前偏好明显冲突（调整方案时尝试把未到达的冲突站点换成更匹配的候选） */
+function prefConflictStop(stop: PlanStop, c: TripConstraints): boolean {
+  const poi = getPoi(stop.poiId);
+  if (stop.type === PoiType.FOOD) {
+    return c.dietary.indexOf('不辣') >= 0 && (poi !== undefined ? poi.spicy : false);
+  }
+  if (prefEnabled(c, '室内优先') && !stop.indoor) {
+    return true;
+  }
+  if (prefEnabled(c, '少走路') && stop.zone === PoiZone.NEARBY) {
+    return true;
+  }
+  if (prefEnabled(c, '少排队') && (poi !== undefined ? poi.queueRisk : false)) {
+    return true;
+  }
+  if (prefEnabled(c, '亲子友好') && hasAnyTag(stop.tags, '徒步')) {
+    return true;
+  }
+  return false;
+}
+
+function prefConflictPoi(p: Poi, c: TripConstraints): boolean {
+  if (p.type === PoiType.FOOD) {
+    return c.dietary.indexOf('不辣') >= 0 && p.spicy;
+  }
+  if (prefEnabled(c, '室内优先') && !p.indoor) {
+    return true;
+  }
+  if (prefEnabled(c, '少走路') && p.zone === PoiZone.NEARBY) {
+    return true;
+  }
+  if (prefEnabled(c, '少排队') && p.queueRisk) {
+    return true;
+  }
+  if (prefEnabled(c, '亲子友好') && hasAnyTag(p.tags, '徒步')) {
+    return true;
+  }
+  return false;
+}
+
+/** 评分：同类里优先高分、少排队、有车位、不走远路，并叠加同行偏好权重 */
 function scorePoi(p: Poi, c: TripConstraints): number {
   let s = p.rating * 10;
   if (p.queueRisk) {
@@ -185,6 +253,42 @@ function scorePoi(p: Poi, c: TripConstraints): number {
   }
   if (p.type === PoiType.EXPERIENCE) {
     s += 2;
+  }
+  if (prefEnabled(c, '少走路')) {
+    s += p.zone === PoiZone.CORE ? 6 : -16;
+  }
+  if (prefEnabled(c, '亲子友好')) {
+    if (hasAnyTag(p.tags, '亲子')) {
+      s += 20;
+    } else if (p.type === PoiType.EXPERIENCE) {
+      s += 4;
+    }
+    if (hasAnyTag(p.tags, '徒步')) {
+      s -= 12;
+    }
+  }
+  if (prefEnabled(c, '室内优先')) {
+    s += p.indoor ? 16 : -8;
+  }
+  if (prefEnabled(c, '拍照出片') && hasPhotoTag(p.tags)) {
+    s += 20;
+  }
+  if (prefEnabled(c, '少排队')) {
+    s += p.queueRisk ? -18 : 5;
+  }
+  if (prefEnabled(c, '省钱优先')) {
+    s -= p.costPerPerson * 0.5;
+    if (p.costPerPerson === 0) {
+      s += 8;
+    }
+  }
+  if (prefEnabled(c, '慢节奏')) {
+    if (p.type === PoiType.EXPERIENCE || p.durationMin >= 60) {
+      s += 6;
+    }
+    if (p.zone === PoiZone.NEARBY) {
+      s -= 8;
+    }
   }
   return s;
 }
@@ -229,6 +333,19 @@ function pickActivity(pois: Poi[], chosen: string[], c: TripConstraints, dest: D
     }
   }
   return best;
+}
+
+/** 忌口提示：列出当前目的地被排除的偏辣餐馆（动态目的地没有则只给通用说明） */
+function avoidedSpicyWarning(destinationId: string): string {
+  const names: string[] = [];
+  for (const p of getPoisByDestination(destinationId)) {
+    if (p.type === PoiType.FOOD && p.spicy) {
+      names.push(p.name);
+    }
+  }
+  return names.length > 0
+    ? '已避开偏辣餐馆（' + names.join('、') + ' 未进入候选）'
+    : '已按忌口「不辣」筛选午餐，未安排偏辣餐馆';
 }
 
 /** 主流程：由约束生成可执行时间轴 */
@@ -325,13 +442,13 @@ export function buildPlan(c: TripConstraints): BuildResult {
 
   // ---------- 收尾与约束校验 ----------
   if (noSpicy) {
-    warnings.push('已避开偏辣餐馆（阿婆私房菜、老街炭火烤鱼未进入候选）');
+    warnings.push(avoidedSpicyWarning(c.destinationId));
   }
   if (c.needParking) {
     const noParkingStops = stops.filter((s: PlanStop) => !s.parking && s.type !== PoiType.FOOD);
     if (noParkingStops.length > 0) {
       warnings.push(noParkingStops.map((s: PlanStop) => s.name).join('、') +
-        ' 无专属车位，可停古镇游客中心停车场（步行约 6 分钟）');
+        ' 无专属车位，可停附近公共停车场（步行约 6 分钟）');
     }
   }
   if (c.budgetPerPerson - spent < 20) {
@@ -359,6 +476,7 @@ export function buildPlan(c: TripConstraints): BuildResult {
   plan.budgetPerPerson = c.budgetPerPerson;
   plan.people = c.people;
   plan.dietary = c.dietary.slice();
+  plan.preferences = c.preferences.slice();
   plan.transport = c.transport;
   plan.warnings = warnings;
   plan.suggestions = [];
@@ -384,9 +502,10 @@ export function offlineSummary(c: TripConstraints, plan: Plan): string {
   const dietary = c.dietary.length > 0 ? '已按忌口筛选（' + c.dietary.join('、') + '）' :
     '未指定忌口';
   const parking = c.needParking ? '停车位已逐站核对' : '未要求停车位';
+  const pref = c.preferences.length > 0 ? '，已兼顾偏好（' + c.preferences.join('、') + '）' : '';
   return fmtMin(plan.startMin) + ' 从' + plan.originName + '出发，' + plan.stopList.length + ' 站串联：' +
     names + '；人均约 ¥' + plan.totalCostPerPerson + '（预算 ¥' + plan.budgetPerPerson + '），' +
-    dietary + '，' + parking + '，' + fmtMin(plan.returnEndMin) + ' 前到家。';
+    dietary + '，' + parking + pref + '，' + fmtMin(plan.returnEndMin) + ' 前到家。';
 }
 
 /** 给定行程与异常，找到受影响的站点下标 */
@@ -497,7 +616,7 @@ function buildTipByStop(stop: PlanStop, c: TripConstraints): string {
     return c.dietary.indexOf('不辣') >= 0 ? '已按忌口筛选：口味清淡不辣，适合同行者' : '午餐已为你锁定座位时段';
   }
   if (c.needParking && !stop.parking) {
-    return '无专属车位，可停古镇游客中心停车场（步行约 6 分钟，¥10/次）';
+    return '无专属车位，可停附近公共停车场（步行约 6 分钟）';
   }
   return '建议停留 ' + stop.durationMin + ' 分钟 · ' + stop.tags.join(' / ');
 }
@@ -660,6 +779,8 @@ export interface PlanEditResult {
   feasibility: Feasibility;
   keptCount: number;
   dropped: number;
+  /** 按偏好就地替换的未到达站点数 */
+  replaced: number;
 }
 
 /**
@@ -671,19 +792,21 @@ export function editPlanWithConstraints(plan: Plan, oldC: TripConstraints, newC:
   const dest = getDestination(newC.destinationId);
   if (dest === undefined) {
     return {
-      plan: null, keptCount: 0, dropped: 0,
+      plan: null, keptCount: 0, dropped: 0, replaced: 0,
       feasibility: { ok: false, conflicts: ['目的地不在离线 POI 知识库中'], suggestions: ['返回首页重新生成行程'] }
     };
   }
   const feas = checkFeasibility(newC, dest);
   if (!feas.ok) {
-    return { plan: null, feasibility: feas, keptCount: 0, dropped: 0 };
+    return { plan: null, feasibility: feas, keptCount: 0, dropped: 0, replaced: 0 };
   }
   const outMin = travelMinutes(newC, dest);
   const travelCost = travelCostPerPerson(newC, dest);
   const latestReturnStart = newC.endMin - outMin - RETURN_BUFFER;
   const oldOutMin = travelMinutes(oldC, dest);
   const timeChanged = newC.startMin !== oldC.startMin || newC.endMin !== oldC.endMin || outMin !== oldOutMin;
+  const prefsChanged = newC.preferences.join('|') !== oldC.preferences.join('|') ||
+    (newC.dietary.indexOf('不辣') >= 0) !== (oldC.dietary.indexOf('不辣') >= 0);
 
   let prefix = 0;
   while (prefix < plan.stopList.length && plan.stopList[prefix].arrived) {
@@ -692,6 +815,8 @@ export function editPlanWithConstraints(plan: Plan, oldC: TripConstraints, newC:
 
   const newStops: PlanStop[] = [];
   let dropped = 0;
+  let replaced = 0;
+  let forceRetime = false;
   let prev: PlanStop | null = null;
   for (let i = 0; i < plan.stopList.length; i++) {
     const src = plan.stopList[i];
@@ -706,7 +831,7 @@ export function editPlanWithConstraints(plan: Plan, oldC: TripConstraints, newC:
     let start = src.startMin;
     let end = src.endMin;
 
-    if (timeChanged && !arrived) {
+    if ((timeChanged || forceRetime) && !arrived) {
       const first = prev === null;
       transit = first ? outMin : estimateTransit(prev!.zone, stop.zone);
       transitFrom = first ? plan.originName : prev!.name;
@@ -729,6 +854,65 @@ export function editPlanWithConstraints(plan: Plan, oldC: TripConstraints, newC:
       dropped++;
       continue;
     }
+    // 偏好变化：未到达且明显冲突的站点，在原位置换成同类型、更匹配偏好的未安排候选
+    if (!arrived && prefsChanged && prefConflictStop(stop, newC)) {
+      const pois = getPoisByDestination(newC.destinationId);
+      const usedIds: string[] = [];
+      for (const kept of newStops) {
+        usedIds.push(kept.poiId);
+      }
+      for (let k = i + 1; k < plan.stopList.length; k++) {
+        usedIds.push(plan.stopList[k].poiId);
+      }
+      const wantFood = stop.type === PoiType.FOOD;
+      let bestCand: Poi | undefined = undefined;
+      let bestScore = -99999;
+      for (const cand of pois) {
+        if (usedIds.indexOf(cand.id) >= 0) {
+          continue;
+        }
+        if (wantFood !== (cand.type === PoiType.FOOD)) {
+          continue;
+        }
+        if (prefConflictPoi(cand, newC)) {
+          continue;
+        }
+        const cTransit = prev === null ? outMin : estimateTransit(prev.zone, cand.zone);
+        let cStart = (prev === null ? newC.startMin : prev.endMin) + cTransit;
+        if (cStart < cand.openMin) {
+          cStart = cand.openMin;
+        }
+        const cEnd = cStart + cand.durationMin;
+        if (cEnd > cand.closeMin || cEnd > latestReturnStart) {
+          continue;
+        }
+        if (travelCost + sumStopCost(newStops) + cand.costPerPerson > newC.budgetPerPerson) {
+          continue;
+        }
+        const sc = scorePoi(cand, newC);
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestCand = cand;
+        }
+      }
+      if (bestCand !== undefined) {
+        const cTransit = prev === null ? outMin : estimateTransit(prev.zone, bestCand.zone);
+        let cStart = (prev === null ? newC.startMin : prev.endMin) + cTransit;
+        if (cStart < bestCand.openMin) {
+          cStart = bestCand.openMin;
+        }
+        const cKm = prev === null ? (newC.transport === TransportMode.TRANSIT ? 0 : dest.driveKm) :
+          estimateTransitKm(prev.zone, bestCand.zone);
+        const cFrom = prev === null ? plan.originName : prev.name;
+        const replacement = makeStop(bestCand, cTransit, cKm, cFrom, cStart, newC);
+        replacement.arrived = false;
+        newStops.push(replacement);
+        prev = replacement;
+        replaced++;
+        forceRetime = true;
+        continue;
+      }
+    }
     stop.transitMin = transit;
     stop.transitKm = transitKm;
     stop.transitFrom = transitFrom;
@@ -750,7 +934,7 @@ export function editPlanWithConstraints(plan: Plan, oldC: TripConstraints, newC:
   }
   if (newStops.length === 0) {
     return {
-      plan: null, keptCount: 0, dropped: dropped,
+      plan: null, keptCount: 0, dropped: dropped, replaced: replaced,
       feasibility: {
         ok: false,
         conflicts: ['按新条件（人均预算 ¥' + newC.budgetPerPerson + '、' + fmtMin(newC.startMin) + '–' +
@@ -768,6 +952,7 @@ export function editPlanWithConstraints(plan: Plan, oldC: TripConstraints, newC:
   next.budgetPerPerson = newC.budgetPerPerson;
   next.people = newC.people;
   next.dietary = newC.dietary.slice();
+  next.preferences = newC.preferences.slice();
   next.transport = newC.transport;
   next.outboundMin = outMin;
   next.outboundKm = dest.driveKm;
@@ -786,13 +971,13 @@ export function editPlanWithConstraints(plan: Plan, oldC: TripConstraints, newC:
   }
   const warnings: string[] = [];
   if (newC.dietary.indexOf('不辣') >= 0) {
-    warnings.push('已避开偏辣餐馆（阿婆私房菜、老街炭火烤鱼未进入候选）');
+    warnings.push(avoidedSpicyWarning(newC.destinationId));
   }
   if (newC.needParking) {
     const noParkingStops = newStops.filter((s: PlanStop) => !s.parking && s.type !== PoiType.FOOD);
     if (noParkingStops.length > 0) {
       warnings.push(noParkingStops.map((s: PlanStop) => s.name).join('、') +
-        ' 无专属车位，可停古镇游客中心停车场（步行约 6 分钟）');
+        ' 无专属车位，可停附近公共停车场（步行约 6 分钟）');
     }
   }
   if (newC.budgetPerPerson - next.totalCostPerPerson < 20) {
@@ -804,9 +989,63 @@ export function editPlanWithConstraints(plan: Plan, oldC: TripConstraints, newC:
   if (dropped > 0) {
     warnings.push('按新条件调整后，为保证 ' + fmtMin(newC.endMin) + ' 前返程且不超预算，舍去 ' + dropped + ' 站');
   }
+  const prefWarns = collectPrefWarnings(newC, newStops);
+  for (const w of prefWarns) {
+    warnings.push(w);
+  }
   next.warnings = warnings;
-  next.summary = offlineSummary(newC, next) + (dropped > 0 ? '（按新条件舍去 ' + dropped + ' 站）' : '');
-  return { plan: next, feasibility: { ok: true, conflicts: [], suggestions: [] }, keptCount: newStops.length, dropped: dropped };
+  let suffix = '';
+  if (dropped > 0) {
+    suffix += '，按新条件舍去 ' + dropped + ' 站';
+  }
+  if (replaced > 0) {
+    suffix += '，按偏好替换 ' + replaced + ' 站';
+  }
+  next.summary = offlineSummary(newC, next) + (suffix.length > 0 ? '（' + suffix.substring(1) + '）' : '');
+  return {
+    plan: next, feasibility: { ok: true, conflicts: [], suggestions: [] },
+    keptCount: newStops.length, dropped: dropped, replaced: replaced
+  };
+}
+
+/** 原方案调整后仍与偏好冲突的站点说明（已到达站点不替换，只提示） */
+function collectPrefWarnings(c: TripConstraints, stops: PlanStop[]): string[] {
+  const out: string[] = [];
+  if (prefEnabled(c, '室内优先')) {
+    const names: string[] = [];
+    for (const s of stops) {
+      if (s.type !== PoiType.FOOD && !s.indoor) {
+        names.push(s.name);
+      }
+    }
+    if (names.length > 0) {
+      out.push('「室内优先」未完全满足：' + names.join('、') + ' 为户外点位（已到达站点保留，或暂无更合适的室内替代）');
+    }
+  }
+  if (prefEnabled(c, '少走路')) {
+    const names: string[] = [];
+    for (const s of stops) {
+      if (s.zone === PoiZone.NEARBY) {
+        names.push(s.name);
+      }
+    }
+    if (names.length > 0) {
+      out.push('「少走路」未完全满足：' + names.join('、') + ' 位于核心区外，需额外车程与步行');
+    }
+  }
+  if (prefEnabled(c, '少排队')) {
+    const names: string[] = [];
+    for (const s of stops) {
+      const poi = getPoi(s.poiId);
+      if (poi !== undefined && poi.queueRisk) {
+        names.push(s.name);
+      }
+    }
+    if (names.length > 0) {
+      out.push('「少排队」未完全满足：' + names.join('、') + ' 周末易排队，建议错峰或提前取号');
+    }
+  }
+  return out;
 }
 
 function sumStopCost(stops: PlanStop[]): number {

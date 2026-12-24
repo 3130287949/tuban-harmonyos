@@ -193,9 +193,45 @@ export const POIS: Poi[] = [
   }
 ];
 
-/** 按 id 取目的地 */
+/** 在线 LLM 现场分析得到的未收录目的地与点位（按目的地打包，便于持久化与同行分享） */
+export interface DynamicBundle {
+  dest: DestinationInfo;
+  pois: Poi[];
+}
+
+/** 运行期动态目的地（覆盖离线知识库未收录的城市/景点；由 PoiDiscovery 注册，重启后从首选项恢复） */
+const dynamicBundles: DynamicBundle[] = [];
+
+/** 注册（或覆盖）一个动态目的地及其点位 */
+export function registerDynamicBundle(dest: DestinationInfo, pois: Poi[]): void {
+  const bundle: DynamicBundle = { dest: dest, pois: pois.slice() };
+  const idx = dynamicBundles.findIndex((b: DynamicBundle) => b.dest.id === dest.id);
+  if (idx >= 0) {
+    dynamicBundles[idx] = bundle;
+  } else {
+    dynamicBundles.push(bundle);
+  }
+}
+
+/** 按目的地 id 取动态包（非动态目的地返回 null） */
+export function getDynamicBundle(destinationId: string): DynamicBundle | null {
+  const found = dynamicBundles.find((b: DynamicBundle) => b.dest.id === destinationId);
+  return found !== undefined ? found : null;
+}
+
+/** 全部动态包（用于持久化） */
+export function getAllDynamicBundles(): DynamicBundle[] {
+  return dynamicBundles.slice();
+}
+
+/** 按 id 取目的地（离线知识库优先，其次动态分析结果） */
 export function getDestination(id: string): DestinationInfo | undefined {
-  return DESTINATIONS.find((d: DestinationInfo) => d.id === id);
+  const fixed = DESTINATIONS.find((d: DestinationInfo) => d.id === id);
+  if (fixed !== undefined) {
+    return fixed;
+  }
+  const dyn = dynamicBundles.find((b: DynamicBundle) => b.dest.id === id);
+  return dyn !== undefined ? dyn.dest : undefined;
 }
 
 /** 从一句话中匹配目的地（名称 / 别名） */
@@ -210,15 +246,41 @@ export function matchDestination(text: string): DestinationInfo | undefined {
       }
     }
   }
+  for (const b of dynamicBundles) {
+    const d = b.dest;
+    if (text.indexOf(d.name) >= 0) {
+      return d;
+    }
+    for (const alias of d.aliases) {
+      if (text.indexOf(alias) >= 0) {
+        return d;
+      }
+    }
+  }
   return undefined;
 }
 
-/** 取某目的地的全部 POI */
+/** 取某目的地的全部 POI（离线知识库 + 动态分析结果） */
 export function getPoisByDestination(destinationId: string): Poi[] {
-  return POIS.filter((p: Poi) => p.destinationId === destinationId);
+  const fixed = POIS.filter((p: Poi) => p.destinationId === destinationId);
+  const dyn = dynamicBundles.find((b: DynamicBundle) => b.dest.id === destinationId);
+  if (dyn !== undefined) {
+    return fixed.concat(dyn.pois.filter((p: Poi) => p.destinationId === destinationId));
+  }
+  return fixed;
 }
 
-/** 按 id 取 POI */
+/** 按 id 取 POI（离线知识库优先，其次动态分析结果） */
 export function getPoi(id: string): Poi | undefined {
-  return POIS.find((p: Poi) => p.id === id);
+  const fixed = POIS.find((p: Poi) => p.id === id);
+  if (fixed !== undefined) {
+    return fixed;
+  }
+  for (const b of dynamicBundles) {
+    const hit = b.pois.find((p: Poi) => p.id === id);
+    if (hit !== undefined) {
+      return hit;
+    }
+  }
+  return undefined;
 }

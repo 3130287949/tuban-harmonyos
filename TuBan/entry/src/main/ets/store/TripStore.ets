@@ -21,6 +21,7 @@ import { ShareCodec } from '../service/ShareCodec';
 import {
   KEY_DEFAULT_BASE_URL,
   KEY_DEFAULT_MODEL,
+  KEY_DYNAMIC_BUNDLE,
   KEY_LAST_CONSTRAINTS,
   KEY_LAST_PLAN,
   KEY_LAST_SHARE_CODE,
@@ -37,7 +38,7 @@ import {
   recalibrateFrom,
   travelMinutes
 } from '../service/ItinerarySolver';
-import { getDestination } from '../data/PoiData';
+import { DynamicBundle, getAllDynamicBundles, getDestination, registerDynamicBundle } from '../data/PoiData';
 import { dateDisplay, fmtDistance, fmtMin, haversineKm, pad2, toISO } from '../utils/TimeUtil';
 
 const DOMAIN = 0x0000;
@@ -84,8 +85,8 @@ export class TripStore {
   @Trace editBudget: number = 200;
   @Trace editStartMin: number = 540;
   @Trace editEndMin: number = 1080;
-  @Trace editParking: boolean = false;
-  @Trace editNoSpicy: boolean = false;
+  /** 弹层里勾选的同行偏好（含「不辣」，应用时拆分到 dietary / preferences） */
+  @Trace editPrefs: string[] = [];
 
   // ---- 现场校准（早到 / 晚到） ----
   @Trace calibrateVisible: boolean = false;
@@ -130,6 +131,23 @@ export class TripStore {
     this.llm = { baseUrl: base, apiKey: key, model: model };
     this.llmLoaded = true;
 
+    // 恢复在线分析得到的未收录目的地与点位（先于行程恢复，保证点位介绍 / 重规划可用）
+    const dynJson = await SystemServices.getString(context, KEY_DYNAMIC_BUNDLE, '');
+    if (dynJson.length > 0) {
+      try {
+        const list = JSON.parse(dynJson) as DynamicBundle[];
+        if (Array.isArray(list)) {
+          for (const b of list) {
+            if (b !== null && b !== undefined && b.dest !== undefined && Array.isArray(b.pois)) {
+              registerDynamicBundle(b.dest, b.pois);
+            }
+          }
+        }
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'restore dynamic bundles failed');
+      }
+    }
+
     // 行程持久化恢复：应用被杀后重新打开可继续上次行程
     const planJson = await SystemServices.getString(context, KEY_LAST_PLAN, '');
     const restored = PlanCodec.decode(planJson);
@@ -156,6 +174,21 @@ export class TripStore {
   openPlan(): void {
     if (this.navStack !== null) {
       this.navStack.pushPathByName('plan', null);
+    }
+  }
+
+  /** 导入同行行程后关闭「同行共享」页并自动进入行程页（避免返回时又落回共享页） */
+  private focusPlanAfterImport(): void {
+    const stack = this.navStack;
+    if (stack === null) {
+      return;
+    }
+    stack.removeByName('share');
+    const names = stack.getAllPathName();
+    if (names.indexOf('plan') >= 0) {
+      stack.popToName('plan');
+    } else {
+      stack.pushPathByName('plan', null);
     }
   }
 
@@ -265,6 +298,7 @@ export class TripStore {
     this.degradeReason = '';
     try {
       const outcome: AgentPlanOutcome = await AgentService.run(trimmed, this.todayISO, this.llm);
+      await this.persistDynamicBundles(context);
       await this.applyOutcome(outcome);
     } catch (e) {
       const err = e as Error;
@@ -675,8 +709,10 @@ export class TripStore {
     this.editBudget = c.budgetPerPerson;
     this.editStartMin = c.startMin;
     this.editEndMin = c.endMin;
-    this.editParking = c.needParking;
-    this.editNoSpicy = c.dietary.indexOf('不辣') >= 0;
+    this.editPrefs = c.preferences.slice();
+    if (c.dietary.indexOf('不辣') >= 0 && this.editPrefs.indexOf('不辣') < 0) {
+      this.editPrefs.push('不辣');
+    }
     this.editMessage = '';
     this.editVisible = true;
   }
@@ -701,12 +737,23 @@ export class TripStore {
     }
   }
 
-  toggleEditParking(): void {
-    this.editParking = !this.editParking;
+  toggleEditPref(pref: string): void {
+    const idx = this.editPrefs.indexOf(pref);
+    if (idx >= 0) {
+      const next = this.editPrefs.slice();
+      next.splice(idx, 1);
+      this.editPrefs = next;
+    } else {
+      this.editPrefs = this.editPrefs.concat([pref]);
+    }
   }
 
-  toggleEditNoSpicy(): void {
-    this.editNoSpicy = !this.editNoSpicy;
+  private prefLabels(c: TripConstraints): string[] {
+    const list = c.preferences.slice();
+    if (c.dietary.indexOf('不辣') >= 0 && list.indexOf('不辣') < 0) {
+      list.unshift('不辣');
+    }
+    return list;
   }
 
   private describeEdit(oldC: TripConstraints, newC: TripConstraints): string {
@@ -721,13 +768,29 @@ export class TripStore {
       parts.push('时间 ' + fmtMin(oldC.startMin) + '–' + fmtMin(oldC.endMin) + '→' +
         fmtMin(newC.startMin) + '–' + fmtMin(newC.endMin));
     }
-    if (newC.needParking !== oldC.needParking) {
-      parts.push(newC.needParking ? '改为需停车' : '改为不需停车');
-    }
-    const oldSpicy = oldC.dietary.indexOf('不辣') >= 0;
-    const newSpicy = newC.dietary.indexOf('不辣') >= 0;
-    if (oldSpicy !== newSpicy) {
-      parts.push(newSpicy ? '新增忌口：不辣' : '取消忌口：不辣');
+    const oldPrefs = this.prefLabels(oldC);
+    const newPrefs = this.prefLabels(newC);
+    if (oldPrefs.join('|') !== newPrefs.join('|')) {
+      const added: string[] = [];
+      const removed: string[] = [];
+      for (const p of newPrefs) {
+        if (oldPrefs.indexOf(p) < 0) {
+          added.push(p);
+        }
+      }
+      for (const p of oldPrefs) {
+        if (newPrefs.indexOf(p) < 0) {
+          removed.push(p);
+        }
+      }
+      const seg: string[] = [];
+      if (added.length > 0) {
+        seg.push('新增偏好：' + added.join('、'));
+      }
+      if (removed.length > 0) {
+        seg.push('取消偏好：' + removed.join('、'));
+      }
+      parts.push(seg.join('，'));
     }
     return parts.length > 0 ? parts.join(' · ') : '参数未变';
   }
@@ -753,8 +816,9 @@ export class TripStore {
       endMin: this.editEndMin,
       budgetPerPerson: this.editBudget,
       people: this.editPeople,
-      dietary: this.editNoSpicy ? ['不辣'] : [],
-      needParking: this.editParking,
+      dietary: this.editPrefs.indexOf('不辣') >= 0 ? ['不辣'] : [],
+      needParking: oldC.needParking,
+      preferences: this.editPrefs.filter((p: string) => p !== '不辣'),
       transport: oldC.transport,
       originName: oldC.originName,
       rawText: oldC.rawText
@@ -793,6 +857,7 @@ export class TripStore {
       this.progressText = '行程进行中 · ' + arrivedCount + ' / ' + cur.stopList.length + ' 站已到达';
     }
     const detail = diffText + ' → 保留 ' + res.keptCount + ' 站' +
+      (res.replaced > 0 ? '，按偏好替换 ' + res.replaced + ' 站' : '') +
       (res.dropped > 0 ? '，舍去 ' + res.dropped + ' 站' : '') +
       ' · 人均 ¥' + oldTotal + '→¥' + cur.totalCostPerPerson + '（预算 ¥' + cur.budgetPerPerson + '）';
     this.traceList = this.traceList.concat([{
@@ -1157,13 +1222,28 @@ export class TripStore {
       this.importMessage = '导入成功：' + p.title + '（' + p.stopList.length + ' 站）';
       this.shareCode = this.buildShareCode();
       this.persistPlan();
+      await this.persistDynamicBundles(context);
       this.toast('已导入同行者行程：' + p.title);
-      this.openPlan();
+      this.focusPlanAfterImport();
     } catch (e) {
       const err = e as Error;
       this.importMessage = '导入失败：' + (err.message !== undefined ? err.message : '未知错误');
     }
     this.shareBusy = false;
+  }
+
+  /** 把在线分析得到的动态目的地与点位写入首选项（含追问阶段，重启后仍可继续） */
+  private async persistDynamicBundles(context: common.UIAbilityContext): Promise<void> {
+    const list = getAllDynamicBundles();
+    if (list.length === 0) {
+      return;
+    }
+    try {
+      await SystemServices.putString(context, KEY_DYNAMIC_BUNDLE, JSON.stringify(list));
+    } catch (e) {
+      const err = e as Error;
+      hilog.warn(DOMAIN, TAG, 'persistDynamicBundles failed: %{public}s', err.message);
+    }
   }
 
   // ==================== 持久化 ====================
