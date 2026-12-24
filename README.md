@@ -13,7 +13,7 @@
 | 3 | 可运行工程源码 | [TuBan/](./TuBan)（ArkTS Stage 模型，API 26）· 提交记录即开发过程（`git log`） |
 | 4 | 技术实现说明（1 页） | [docs/技术实现说明.md](./docs/技术实现说明.md) |
 | 5 | 测试与验证 | [docs/测试与验证.md](./docs/测试与验证.md) · 截图 [docs/screenshots/](./docs/screenshots) |
-| 6 | 发布准备产物 | [docs/发布准备.md](./docs/发布准备.md) · 图标 [docs/icon/](./docs/icon) |
+| 6 | 发布准备产物 | [docs/发布准备.md](./docs/发布准备.md)（签名配置 / 上架文案）· 图标 [docs/icon/](./docs/icon) · release 签名包 `entry-default-signed.hap` / `TuBan-default-signed.app` |
 | 7 | 现场答辩演示 | [docs/答辩演示脚本.md](./docs/答辩演示脚本.md) |
 
 ## 快速运行
@@ -27,7 +27,10 @@ export DEVECO_SDK_HOME=".../DevEco Studio/sdk"
 export PATH=".../DevEco Studio/tools/node:$PATH"
 cd TuBan
 hvigorw --mode module -p product=default -p buildMode=debug assembleHap --no-daemon
-# 产物：entry/build/default/outputs/default/entry-default-unsigned.hap
+# 产物：entry/build/default/outputs/default/entry-default-unsigned.hap（开发调试，可直接装模拟器）
+# release 签名包（本机已完成自动签名，详见 docs/发布准备.md §1）：
+python docs/tools/package_signed.py --mode release --app
+# 产物：entry-default-signed.hap 与 build/outputs/default/TuBan-default-signed.app
 ```
 
 - 未配置 API Key 时全程离线规则模式即可完整演示（意图解析、追问、求解、重规划、降级、系统能力）。
